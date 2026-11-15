@@ -22,6 +22,20 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+# Foreground input is a process-wide resource, including manual/test playback.
+_INPUT_PLAYBACK_LOCK = threading.RLock()
+
+
+@dataclass
+class PlaybackResult:
+    status: str
+    detail: str = ""
+    started: bool = False
+
+
+class _PlaybackInvalid(Exception):
+    pass
+
 import win32api
 import win32con
 import win32gui
@@ -962,6 +976,14 @@ class ActionStep:
     target_row_id: str = ""
     target_row_name: str = ""
     condition: ActionCondition = field(default_factory=ActionCondition)
+    click_delay: Optional[float] = None
+
+
+def _step_click_delay(step: ActionStep, default: float, *, minimum: float = 0.01) -> float:
+    """Resolve the pause after a step without changing the sequence's default."""
+    if step.click_delay is not None:
+        return step.click_delay
+    return max(minimum, float(default or 0.0))
 
 
 @dataclass(frozen=True)
@@ -1378,9 +1400,17 @@ def _normalize_action_step(raw: Any, *, fallback_name: str = "") -> Optional[Act
                 condition_raw["color_checks"] = raw.get("condition_color_checks", raw.get("color_checks"))
         condition = _normalize_condition(condition_raw, default_enabled=(kind == "if"))
 
+    try:
+        click_delay = float(raw.get("click_delay"))
+        if not 0.0 <= click_delay <= 60.0:
+            click_delay = None
+    except (TypeError, ValueError, OverflowError):
+        click_delay = None
+
     return ActionStep(
         name=name or kind.replace("_", " ").title(),
         kind=kind,
+        click_delay=click_delay,
         point=point,
         end_point=end_point,
         text=str(raw.get("text") or ""),
@@ -1938,6 +1968,7 @@ class AutoActionEngine:
         pause_antiafk: Optional[Callable[[], None]] = None,
         resume_antiafk: Optional[Callable[[], None]] = None,
         antiafk_overdue_within_provider: Optional[Callable[[float], bool]] = None,
+        antiafk_guard_reason_provider: Optional[Callable[[float], str]] = None,
         pre_action_hook: Optional[Callable[[str, int], float]] = None,
         post_action_hook: Optional[Callable[[str, int], None]] = None,
         ocr_text_provider: Optional[Callable[[int, Dict[str, Any]], str]] = None,
@@ -1959,6 +1990,7 @@ class AutoActionEngine:
         self._pause_antiafk = pause_antiafk
         self._resume_antiafk = resume_antiafk
         self._antiafk_overdue_within_provider = antiafk_overdue_within_provider
+        self._antiafk_guard_reason_provider = antiafk_guard_reason_provider
         self._pre_action_hook = pre_action_hook
         self._post_action_hook = post_action_hook
         self._ocr_text_provider = ocr_text_provider
@@ -1971,7 +2003,8 @@ class AutoActionEngine:
 
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._action_lock = threading.Lock()
+        self._action_lock = _INPUT_PLAYBACK_LOCK
+        self._execution_context = threading.local()
 
         self._state_lock = threading.Lock()
         self._next_ready: Dict[str, Dict[int, float]] = {}
@@ -2011,16 +2044,145 @@ class AutoActionEngine:
         self._thread = threading.Thread(target=self._run, name="AutoActionEngine", daemon=True)
         self._thread.start()
 
-    def stop(self, timeout_s: float = 2.0) -> None:
+    def stop(self, timeout_s: Optional[float] = 2.0) -> None:
         self._stop.set()
         thread = self._thread
         if thread and thread.is_alive():
-            thread.join(timeout=max(0.0, float(timeout_s)))
-        shutdown_user_mouse_blocker(timeout_s=1.0)
+            thread.join(timeout=None if timeout_s is None else max(0.0, float(timeout_s)))
+        # Another engine may still own input and its mouse blocker.
+        if self._action_lock.acquire(blocking=False):
+            try:
+                shutdown_user_mouse_blocker(timeout_s=1.0)
+            finally:
+                self._action_lock.release()
 
     def update_config(self, cfg: Dict[str, Any]) -> None:
         with self._cfg_lock:
             self._cfg = copy.deepcopy(cfg or {})
+
+    def execute_row_once(
+        self, uid: str, row_id: str, *, execution_guard: Optional[Callable[[], bool]] = None,
+        before_playback: Optional[Callable[[], bool]] = None,
+        step_completed: Optional[Callable[[ActionStep], None]] = None,
+    ) -> PlaybackResult:
+        """Play one configured row with normal input/lifecycle safeguards.
+
+        Unlike test_once, this honors enabled state, user and biome filters. The
+        caller owns scheduling; externally triggered rows are supported. A guard
+        is checked again before every step and must not perform input itself.
+        Preparation can decline before input; progress reports dispatched steps,
+        rather than confirmation that the application accepted the input.
+        """
+        result = PlaybackResult("failed", "Playback did not finish")
+
+        def outcome(status, detail="", started=False):
+            result.status, result.detail, result.started = status, detail, started
+            return result
+
+        acquired = paused = prepared = started = False
+        previous_guard = getattr(self._execution_context, "guard", None)
+        previous_observer = getattr(self._execution_context, "step_completed", None)
+        previous_focus = getattr(self._execution_context, "focused", False)
+        pid = 0
+        uid = str(uid)
+        try:
+            if autoit is None:
+                return outcome("blocked", "AutoIt is unavailable")
+            cfg = self._cfg_snapshot()
+            rows = [(idx, rule) for idx, rule in self._rules_from_cfg(cfg, uid=uid)
+                    if rule.row_id == str(row_id) and rule.enabled and rule.actions]
+            if not rows or not cfg.get("enabled") or uid not in self._users_from_cfg(cfg):
+                return outcome("blocked", "Row or account is disabled")
+            idx, rule = rows[0]
+            pid = int(self._pid_provider(uid) or 0)
+            hwnd = int(self._hwnd_provider(pid) or 0) if pid else 0
+
+            def valid() -> bool:
+                return bool(
+                    not self._stop.is_set() and self._enabled_snapshot()
+                    and not self._is_user_excluded(uid)
+                    and pid and hwnd and int(self._pid_provider(uid) or 0) == pid
+                    and int(self._hwnd_provider(pid) or 0) == hwnd
+                    and win32gui.IsWindow(hwnd)
+                    and int(win32process.GetWindowThreadProcessId(hwnd)[1]) == pid
+                    and all(value > 0 for value in win32gui.GetClientRect(hwnd)[2:])
+                    and (not getattr(self._execution_context, "focused", False) or win32gui.GetForegroundWindow() == hwnd)
+                    and self._menu_gate_allows(uid, pid, rule.startup_delay_s)
+                    and self._eligible_in_biome(self._biome_provider(uid), rule)
+                    and (execution_guard is None or execution_guard())
+                )
+
+            if not valid():
+                return outcome("blocked", "Waiting for a valid account, window, menu state, or biome")
+            while not acquired:
+                if not valid():
+                    return outcome("cancelled" if self._stop.is_set() else "blocked", "Playback no longer eligible")
+                acquired = self._action_lock.acquire(timeout=0.1)
+            if not valid():
+                return outcome("blocked", "Playback no longer eligible")
+            if self._antiafk_is_overdue_within(self._estimate_rule_slot_s(rule, click_delay=float(cfg.get("click_delay", 0.2)))):
+                return outcome("blocked", "Anti-AFK is due")
+            if self._pause_antiafk:
+                if self._pause_antiafk() is False:
+                    return outcome("blocked", "Anti-AFK pause was denied")
+                paused = True
+            if self._pre_action_hook:
+                prepared = True
+                lead = float(self._pre_action_hook(uid, pid) or 0)
+                if lead > 0:
+                    self._stop.wait(lead)
+            if not valid():
+                return outcome("blocked", "Playback no longer eligible")
+            if before_playback is not None and before_playback() is False:
+                return outcome("blocked", "Playback preparation was declined")
+            self._execution_context.guard = valid
+            self._execution_context.step_completed = step_completed
+            self._execution_context.focused = False
+            with self._state_lock:
+                self._active_action = (uid, idx)
+                self._active_action_row_id = str(row_id)
+                self._active_action_chain = (str(row_id),)
+            started = True
+            cancelled = self._run_rule_on_window(
+                hwnd, rule, uid=uid, pid=pid, click_delay=float(cfg.get("click_delay", 0.2)),
+                times=1, block_user_mouse_move=bool(cfg.get("disable_mouse_move", False)),
+            )
+            if cancelled:
+                return outcome("cancelled", "Playback was interrupted", True)
+            return outcome("completed", "Input sequence completed", True)
+        except (_PlaybackInvalid, _MenuGateBlocked) as exc:
+            return outcome("cancelled" if started else "blocked", str(exc), started)
+        except Exception as exc:
+            return outcome("failed", str(exc), started)
+        finally:
+            self._execution_context.guard = previous_guard
+            self._execution_context.step_completed = previous_observer
+            self._execution_context.focused = previous_focus
+            if acquired:
+                with self._state_lock:
+                    self._active_action = None
+                    self._active_action_row_id = ""
+                    self._active_action_chain = ()
+                cleanup_errors = []
+                for callback, args in (
+                    (self._post_action_hook if prepared else None, (uid, pid)),
+                    (self._resume_antiafk if paused else None, ()),
+                ):
+                    if callback:
+                        try:
+                            callback(*args)
+                        except Exception as exc:
+                            cleanup_errors.append(str(exc))
+                self._action_lock.release()
+                if cleanup_errors:
+                    result.status = "failed"
+                    result.detail = "Playback cleanup failed: " + "; ".join(cleanup_errors)
+                    result.started = started
+
+    @property
+    def excluded_user_ids(self) -> frozenset[str]:
+        with self._state_lock:
+            return self._excluded_user_ids
 
     def set_excluded_user_ids(self, user_ids: Iterable[str]) -> None:
         """Temporarily reserve users for another manager without saving config.
@@ -2035,7 +2197,8 @@ class AutoActionEngine:
             for raw_uid in (user_ids or ())
             if str(raw_uid).strip()
         }
-        with self._state_lock:
+        # Drain in-flight input before handing ownership to another engine.
+        with self._action_lock, self._state_lock:
             self._excluded_user_ids = frozenset(cleaned)
 
     def _is_user_excluded(self, uid: str) -> bool:
@@ -2759,6 +2922,11 @@ class AutoActionEngine:
         return not bool(in_menu)
 
     def _raise_if_menu_blocked(self, uid: str, pid: Optional[int] = None) -> None:
+        if self._is_user_excluded(uid):
+            raise _MenuGateBlocked("Account is reserved for another manager")
+        guard = getattr(self._execution_context, "guard", None)
+        if guard is not None and not guard():
+            raise _PlaybackInvalid("Account, window, biome, or execution state changed")
         uid_s = str(uid or "").strip()
         if not uid_s:
             return
@@ -2935,6 +3103,18 @@ class AutoActionEngine:
             except Exception:
                 estimated_s += _ANTIAFK_EXECUTION_GUARD_FLOOR_S
         return max(_ANTIAFK_EXECUTION_GUARD_FLOOR_S, estimated_s + 2.0)
+
+    def _antiafk_guard_reason(self, within_s: float) -> str:
+        if self._antiafk_guard_reason_provider is not None:
+            try:
+                return str(self._antiafk_guard_reason_provider(within_s) or "")
+            except Exception:
+                pass
+        if not self._antiafk_is_overdue_within(within_s):
+            return ""
+        if self._antiafk_is_overdue_within(0.0):
+            return "Anti-AFK is overdue"
+        return f"Anti-AFK is due within {within_s:.0f}s"
 
     def _log_alert_delay(self, reason: str) -> None:
         reason_s = str(reason or "").strip()
@@ -3361,6 +3541,14 @@ class AutoActionEngine:
         except Exception:
             pass
 
+    def _wait_after_action_step(self, step: ActionStep, click_delay: float, *, minimum: float = 0.01) -> None:
+        delay = _step_click_delay(step, click_delay, minimum=minimum)
+        if step.click_delay is None:
+            time.sleep(delay)
+        else:
+            # Custom pauses may be much longer than the main setting allows.
+            self._stop.wait(delay)
+
     def _run_action_step(
         self,
         hwnd: int,
@@ -3372,7 +3560,7 @@ class AutoActionEngine:
         rule_name: str = "",
     ) -> bool:
         if not self._condition_matches(hwnd, step.condition, click_delay=click_delay):
-            time.sleep(max(0.01, float(click_delay)))
+            self._wait_after_action_step(step, click_delay)
             return False
 
         if step.kind == "break":
@@ -3398,22 +3586,22 @@ class AutoActionEngine:
                 source_row_name=rule_name,
                 chain=source_chain,
             )
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return self._sequence_cancel_token(uid) != cancel_token
 
         if step.kind == "kill_user":
             self._kill_user_step(step, uid, pid)
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return True
 
         if step.kind == "disable_user":
             self._disable_user_step(step, uid, pid)
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return True
 
         if step.kind == "webhook":
             self._send_webhook_step(step, uid, rule_name, hwnd)
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return False
 
         if step.kind == "paste":
@@ -3421,26 +3609,26 @@ class AutoActionEngine:
                 _send_ctrl_a()
                 time.sleep(0.03)
             _send_unicode_text(self._paste_text_for_user(step, uid))
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return False
 
         if step.kind == "key":
             _send_keys(step.keys or ([step.key] if step.key else []), step.key_hold_s)
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return False
 
         if step.kind == "wait":
-            time.sleep(max(0.0, float(step.wait_s or 0.0)))
-            time.sleep(max(0.03, float(click_delay)))
+            self._stop.wait(max(0.0, float(step.wait_s or 0.0)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return False
 
         if step.point is None:
-            time.sleep(max(0.01, float(click_delay)))
+            self._wait_after_action_step(step, click_delay)
             return False
 
         abs_xy = _abs_from_rel(hwnd, step.point)
         if not abs_xy:
-            time.sleep(max(0.01, float(click_delay)))
+            self._wait_after_action_step(step, click_delay)
             return False
 
         if step.kind == "scroll":
@@ -3456,16 +3644,16 @@ class AutoActionEngine:
                         autoit.mouse_wheel(direction, 1)
                 except Exception:
                     pass
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return False
 
         if step.kind == "drag":
             if step.end_point is None:
-                time.sleep(max(0.01, float(click_delay)))
+                self._wait_after_action_step(step, click_delay)
                 return False
             end_xy = _abs_from_rel(hwnd, step.end_point)
             if not end_xy:
-                time.sleep(max(0.01, float(click_delay)))
+                self._wait_after_action_step(step, click_delay)
                 return False
             _mouse_button_drag(
                 hwnd,
@@ -3476,7 +3664,7 @@ class AutoActionEngine:
                 button=str(step.click_button or "left"),
                 duration_s=float(step.drag_duration_s or 0.0),
             )
-            time.sleep(max(0.03, float(click_delay)))
+            self._wait_after_action_step(step, click_delay, minimum=0.03)
             return False
 
         _mouse_button_click(
@@ -3485,7 +3673,7 @@ class AutoActionEngine:
             button=str(step.click_button or "left"),
             count=int(step.click_count or 1),
         )
-        time.sleep(max(0.01, float(click_delay)))
+        self._wait_after_action_step(step, click_delay)
         return False
 
     def _run_steps_once(
@@ -3525,6 +3713,8 @@ class AutoActionEngine:
         pc = max(0, int(start_idx))
         end = max(0, min(len(actions), int(end_idx)))
         while pc < end:
+            if self._stop.is_set():
+                return True
             self._raise_if_menu_blocked(uid, pid)
             step = actions[pc]
             kind = str(step.kind or "")
@@ -3588,6 +3778,9 @@ class AutoActionEngine:
                 rule_name=rule_name,
             ):
                 return True
+            observer = getattr(self._execution_context, "step_completed", None)
+            if observer is not None:
+                observer(step)
             pc += 1
         return False
 
@@ -3613,6 +3806,8 @@ class AutoActionEngine:
         ):
             _bring_window_foreground(hwnd)
             _set_window_topmost(hwnd, True)
+            if getattr(self._execution_context, "guard", None) is not None:
+                self._execution_context.focused = True
             time.sleep(max(0.02, float(click_delay) * 0.5))
             self._raise_if_menu_blocked(uid, pid)
 
@@ -3628,7 +3823,7 @@ class AutoActionEngine:
                     rule_name=rule.name,
                 ):
                     break
-        return self._sequence_cancel_token(uid) != cancel_token
+        return self._stop.is_set() or self._sequence_cancel_token(uid) != cancel_token
 
     def _execution_count(self, rule: ActionRule) -> int:
         if rule.repeat_mode in ("count", "count_per_trigger"):
@@ -3695,16 +3890,18 @@ class AutoActionEngine:
                 pc += 1
                 continue
 
+            step_delay = _step_click_delay(step, click_delay)
+            action_delay = _step_click_delay(step, click_delay, minimum=0.03)
             if kind == "wait":
-                total += max(0.0, float(step.wait_s or 0.0)) + max(0.03, delay)
+                total += max(0.0, float(step.wait_s or 0.0)) + action_delay
             elif kind == "drag":
-                total += max(0.0, float(step.drag_duration_s or 0.0)) + max(0.03, delay)
+                total += max(0.0, float(step.drag_duration_s or 0.0)) + action_delay
             elif kind == "key":
-                total += max(0.0, float(step.key_hold_s or 0.0)) + max(0.03, delay)
+                total += max(0.0, float(step.key_hold_s or 0.0)) + action_delay
             elif kind in ("paste", "webhook", "action_row", "scroll", "kill_user", "disable_user"):
-                total += max(0.03, delay)
+                total += action_delay
             else:
-                total += max(0.01, delay)
+                total += step_delay
             pc += 1
         return max(0.0, total)
 
@@ -4443,13 +4640,10 @@ class AutoActionEngine:
                         continue
 
                     antiafk_guard_s = self._antiafk_execution_guard_s(due, click_delay=click_delay)
-                    if self._antiafk_is_overdue_within(antiafk_guard_s):
-                        if self._antiafk_is_overdue_within(0.0):
-                            antiafk_reason = "Anti-AFK is overdue"
-                        else:
-                            antiafk_reason = f"Anti-AFK is due within {antiafk_guard_s:.0f}s"
+                    antiafk_reason = self._antiafk_guard_reason(antiafk_guard_s)
+                    if antiafk_reason:
                         self._log(
-                            f"[Auto-Actions] {antiafk_reason}; stopping this batch before {uid}."
+                            f"[Auto-Actions] {antiafk_reason}; postponing Auto Actions for account {uid}."
                         )
                         pause_denied = True
                         break

@@ -1,80 +1,305 @@
-import sys
-import copy
-import base64
-import hashlib
-import html
-import json
-import time
-import os
-import shutil
-import uuid
-import importlib
-import requests
-import re
-import queue
-import threading
-import traceback
-import difflib
+"""Application UI, feature editors, and main-window lifecycle."""
+
 from collections import deque
-from typing import Any, Dict, Set, List, Tuple, Optional, Sequence, Iterable
+import copy
 from datetime import datetime, timezone
+import difflib
+import html
+import importlib
+import json
+import math
+import os
 from pathlib import Path
+import queue
+import re
+import shutil
+import sys
+import threading
+import time
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.request import urlopen
+import uuid
+
+from PIL import Image
+from PySide6.QtCore import (
+    QAbstractNativeEventFilter,
+    QAbstractTableModel,
+    QBuffer,
+    QByteArray,
+    QEvent,
+    QIODevice,
+    QModelIndex,
+    QObject,
+    QPoint,
+    QPointF,
+    QRect,
+    QRunnable,
+    QSize,
+    QThread,
+    QThreadPool,
+    QTimer,
+    Qt,
+    Signal,
+)
+from PySide6.QtGui import (
+    QActionGroup,
+    QBrush,
+    QColor,
+    QFont,
+    QIcon,
+    QImage,
+    QKeySequence,
+    QMovie,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRegion,
+    QTextCursor,
+)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QAbstractScrollArea,
+    QAbstractSpinBox,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QKeySequenceEdit,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QRadioButton,
+    QRubberBand,
+    QScrollArea,
+    QSizePolicy,
+    QSlider,
+    QSpinBox,
+    QSplitter,
+    QStackedWidget,
+    QStyle,
+    QStyleOptionSpinBox,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
+    QTabWidget,
+    QTableView,
+    QTableWidget,
+    QTableWidgetItem,
+    QTextEdit,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+import psutil
+import requests
+
+from RAM_export import transform
+from antiafk import AntiAFK
+from app_version import APP_FOOTER, APP_VERSION_LABEL
+from bes_event_holds import normalize_event_holds, trigger_catalog
+from biomes import biome_names
+from cap_watchdog import normalize_cap_watchdog_settings
+from config import (
+    BES_LOG_CONFIRMATIONS_STATE_KEY,
+    ConfigManager,
+    LEGACY_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY,
+    MISC_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY,
+    MISC_DISABLE_LOG_MERCHANTS_WHEN_OCR_ACTIVE_KEY,
+    _ANTIAFK_AUTO_ACTION_OVERDUE_MIN_DEFAULT,
+    _BCRYPT_AVAILABLE,
+    _COOKIE_KDF_ITERS_DEFAULT,
+    _CREDENTIAL_ENC_PREFIX,
+    _bes_wait_for_username_in_logs_from_settings,
+    _coerce_activity_timestamp,
+    _normalize_user_filter_mode,
+)
+from cookie_extractor import CookieExtractor
+from discord_account_control import (
+    DiscordBotService,
+    linked_role_config_error,
+    normalize_discord_ids,
+    normalize_linked_role_config,
+)
+from events import (
+    EVENTS,
+    EVENT_FILTER_IDS,
+    build_event_payload,
+    event_filter_cooldown,
+    event_id_for_filter,
+    get_event_ocr_preset,
+    normalize_event_webhooks,
+)
+from found_stats import FoundStatsMixin
+from launch_priority import (
+    DEFAULT_LAUNCH_PRIORITY,
+    MAX_LAUNCH_PRIORITY,
+    MIN_LAUNCH_PRIORITY,
+    coerce_launch_priority,
+    launch_queue_sort_key,
+    sort_user_items_by_launch_priority,
+)
+from log_utils import find_log_for_username, find_log_match, get_roblox_log_index
+from logging_setup import (
+    GUI_HEARTBEAT_INTERVAL_MS,
+    _QtHeartbeatWatchdog,
+    _close_handlers,
+    _logger,
+    _write_all_thread_stacks,
+    setup_logging,
+)
+from main import GameLauncher, ProcessManager, RobloxManager, WorkerThread
+from merchant_fix import (
+    SMART_BLOCK_TRIGGER_BOSS_RAID_UI,
+    SMART_BLOCK_TRIGGER_MENU_EXIT,
+    SMART_USER_SCOPE_BLACKLIST,
+    SMART_USER_SCOPE_WHITELIST,
+    clear_roblox_storage,
+    close_roblox_processes,
+    get_merchant_fix_controller,
+    get_merchant_fix_log_path,
+    get_roblox_storage_dir,
+    is_classic_block_active,
+)
+from multiscope import (
+    TIMING_DESCRIPTIONS,
+    TIMING_LABELS,
+    _filter_multiscope_rows,
+    _restore_multiscope_cached_state,
+)
+from ocr_worker import (
+    ColorFilter,
+    OCRWorker,
+    capture_window_image,
+    compute_frame_hash,
+    enum_roblox_windows,
+    frame_hash_diff_percent,
+    get_default_ocr_filters,
+    get_ocr_available_devices,
+    get_ocr_device_summary,
+    normalize_capture_mode,
+    preprocess_for_ocr,
+    read_window_ocr_text_once,
+)
+from roblox_global_settings import (
+    GlobalBasicSettingsDocument,
+    GlobalBasicSettingsError,
+    InvalidSettingValue,
+    ProfileError,
+    RobloxSettingsProfileStore,
+    get_global_basic_settings_path,
+    get_profiles_directory,
+    is_file_read_only,
+    set_file_read_only,
+)
+from roblox_log_cleanup import (
+    CleanupResult as RobloxLogCleanupResult,
+    DEFAULT_CONFIG as ROBLOX_LOG_CLEANUP_DEFAULT_CONFIG,
+    SETTINGS_KEY as ROBLOX_LOG_CLEANUP_SETTINGS_KEY,
+    cleanup_inactive_log_files,
+    get_roblox_logs_dir,
+    inactive_seconds as roblox_log_cleanup_inactive_seconds,
+    normalize_cleanup_config as normalize_roblox_log_cleanup_config,
+)
+from trimmer import setup_TRIMMER_tab
+from utilities_tab import (
+    UTILITY_DELAY_MAX_SECONDS,
+    _BlockWorker,
+    _PSLOpts,
+    _PSLWorker,
+    _UnblockWorker,
+    _extract_place_id_from_text,
+    _format_psl_place_history_label,
+    _load_psl_place_id_history,
+    _save_psl_place_id_history,
+    _set_config_manager,
+    build_utilities_widget,
+    normalize_utility_timings,
+    shutdown_UTILITIES_tab,
+)
 from windows_clock_sync import (
     MISC_SYNC_WINDOWS_CLOCK_ON_STARTUP_KEY,
     should_sync_windows_clock_on_startup,
     sync_windows_clock,
 )
-from PIL import Image
-from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
-                            QHBoxLayout, QGridLayout, QTabWidget, QTableWidget,
-                            QTableWidgetItem, QPushButton, QLabel, QLineEdit,
-                            QSpinBox, QDoubleSpinBox, QSlider, QTextEdit, QGroupBox, QFrame,
-                            QComboBox, QCheckBox, QSplitter, QStackedWidget,
-                            QAbstractSpinBox, QStyle, QStyleOptionSpinBox,
-                            QHeaderView, QMessageBox, QDialog, QDialogButtonBox,
-                            QFormLayout, QScrollArea, QSizePolicy, QFileDialog, QInputDialog,
-                            QAbstractScrollArea,
-                            QAbstractItemView, QHeaderView, QScrollArea, QRubberBand,
-                            QRadioButton, QListWidget, QListWidgetItem, QKeySequenceEdit,
-                            QStyledItemDelegate, QStyleOptionViewItem, QMenu,
-                            QToolButton, QTableView)
-from PySide6.QtCore import (
-    QTimer,
-    QThread,
-    QRunnable,
-    QThreadPool,
-    QAbstractTableModel,
-    QModelIndex,
-    Signal,
-    QEvent,
-    Qt,
-    QSize,
-    QBuffer,
-    QByteArray,
-    QIODevice,
-    QPointF,
-    QRect,
-    QPoint,
-    QAbstractNativeEventFilter,
-    QEventLoop,
-)
-from PySide6.QtGui import QActionGroup, QFont, QIcon, QColor, QPixmap, QMovie, QRegion, QPainter, QPainterPath, QImage, QTextCursor, QKeySequence, QBrush, QPen
 
 
 _ONE_MACRO_UI_MODULE = "one_macro.one_ui"
+_ONE_MACRO_LOAD_FAILED = False
 
 
 def _one_macro_available() -> bool:
-    """Return whether the optional companion package is installed."""
+    """Validate optional sources without importing or executing the companion."""
+    if globals().get("_ONE_MACRO_LOAD_FAILED", False):
+        return False
     package_dir = Path(__file__).resolve().parent / "one_macro"
-    required_files = ("__init__.py", "one_macro.py", "one_ui.py")
-    return all((package_dir / name).is_file() for name in required_files)
+    required_files = ("__init__.py", "one_macro.py", "one_ui.py", "inventory.py")
+    try:
+        for name in required_files:
+            path = package_dir / name
+            compile(path.read_bytes(), str(path), "exec")
+        return True
+    except (OSError, SyntaxError, ValueError):
+        return False
 
 
 def _import_one_macro_ui():
     """Load the optional UI only after the user elects to open it."""
-    return importlib.import_module(_ONE_MACRO_UI_MODULE)
+    global _ONE_MACRO_LOAD_FAILED
+    try:
+        return importlib.import_module(_ONE_MACRO_UI_MODULE)
+    except Exception:
+        _ONE_MACRO_LOAD_FAILED = True
+        raise
+
+
+def _choose_workspace_startup(settings):
+    """The host owns startup choices so optional code is loaded only on use."""
+    if settings.value("launcher/do_not_ask_again", False, type=bool):
+        mode = str(settings.value("launcher/mode", "jaram") or "jaram")
+        return mode if mode in {"jaram", "one", "both"} else "jaram"
+    chooser = QDialog()
+    chooser.setWindowTitle("Workspace startup")
+    chooser.setMinimumWidth(440)
+    layout = QVBoxLayout(chooser)
+    layout.addWidget(QLabel("Choose which managers to open."))
+    modes = QComboBox()
+    for label, mode in [("JARAM only", "jaram"), ("ONE only", "one"), ("Both managers", "both")]:
+        modes.addItem(label, mode)
+    modes.setCurrentIndex(2)
+    layout.addWidget(modes)
+    remember = QCheckBox("Do not ask again")
+    layout.addWidget(remember)
+    buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+    buttons.accepted.connect(chooser.accept)
+    buttons.rejected.connect(chooser.reject)
+    layout.addWidget(buttons)
+    if chooser.exec() != QDialog.DialogCode.Accepted:
+        return None
+    mode = str(modes.currentData())
+    if remember.isChecked():
+        settings.setValue("launcher/mode", mode)
+        settings.setValue("launcher/do_not_ask_again", True)
+    return mode
+
+
+setup_logging()
+
 
 try:
     from roblox_cookie_utils import (
@@ -91,317 +316,25 @@ except Exception:
     normalize_roblosecurity_cookie_value = None
     persist_updated_cookie = None
 
-# Windows system sounds
+
+try:
+    from auto_actions_automation import AutoActionEngine as AutoItemEngine  # type: ignore
+except Exception:  # pragma: no cover
+    AutoItemEngine = None  # type: ignore
+
+
 try:
     import winsound  # type: ignore
 except Exception:
     winsound = None
 
-# Cookie encryption (Windows AES-GCM via CNG/bcrypt.dll)
+
 try:
-    import ctypes
-    from ctypes import wintypes
-except Exception:
-    ctypes = None
-    wintypes = None
+    from bes_limiter import BESMultiProcessController  # type: ignore
+except Exception:  # pragma: no cover
+    BESMultiProcessController = None  # type: ignore
 
-_BCRYPT_AVAILABLE = False
-_bcrypt = None
-_bcrypt_initialized = False
 
-if os.name == "nt" and ctypes is not None:
-    try:
-        _bcrypt = ctypes.WinDLL("bcrypt")
-        _BCRYPT_AVAILABLE = True
-    except Exception:
-        _bcrypt = None
-        _BCRYPT_AVAILABLE = False
-
-def _bcrypt_init() -> None:
-    global _bcrypt_initialized
-    if not _BCRYPT_AVAILABLE or _bcrypt is None:
-        return
-    if _bcrypt_initialized:
-        return
-    _bcrypt_initialized = True
-
-    NTSTATUS = wintypes.LONG
-    ULONG = wintypes.ULONG
-
-    _bcrypt.BCryptOpenAlgorithmProvider.argtypes = [
-        ctypes.POINTER(ctypes.c_void_p),
-        wintypes.LPCWSTR,
-        wintypes.LPCWSTR,
-        ULONG,
-    ]
-    _bcrypt.BCryptOpenAlgorithmProvider.restype = NTSTATUS
-
-    _bcrypt.BCryptCloseAlgorithmProvider.argtypes = [ctypes.c_void_p, ULONG]
-    _bcrypt.BCryptCloseAlgorithmProvider.restype = NTSTATUS
-
-    _bcrypt.BCryptSetProperty.argtypes = [
-        ctypes.c_void_p,
-        wintypes.LPCWSTR,
-        ctypes.c_void_p,
-        ULONG,
-        ULONG,
-    ]
-    _bcrypt.BCryptSetProperty.restype = NTSTATUS
-
-    _bcrypt.BCryptGetProperty.argtypes = [
-        ctypes.c_void_p,
-        wintypes.LPCWSTR,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.POINTER(ULONG),
-        ULONG,
-    ]
-    _bcrypt.BCryptGetProperty.restype = NTSTATUS
-
-    _bcrypt.BCryptGenerateSymmetricKey.argtypes = [
-        ctypes.c_void_p,
-        ctypes.POINTER(ctypes.c_void_p),
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.c_void_p,
-        ULONG,
-        ULONG,
-    ]
-    _bcrypt.BCryptGenerateSymmetricKey.restype = NTSTATUS
-
-    _bcrypt.BCryptDestroyKey.argtypes = [ctypes.c_void_p]
-    _bcrypt.BCryptDestroyKey.restype = NTSTATUS
-
-    _bcrypt.BCryptEncrypt.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.POINTER(ULONG),
-        ULONG,
-    ]
-    _bcrypt.BCryptEncrypt.restype = NTSTATUS
-
-    _bcrypt.BCryptDecrypt.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.c_void_p,
-        ULONG,
-        ctypes.POINTER(ULONG),
-        ULONG,
-    ]
-    _bcrypt.BCryptDecrypt.restype = NTSTATUS
-
-if ctypes is not None:
-    class _BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO(ctypes.Structure):
-        _fields_ = [
-            ("cbSize", wintypes.ULONG),
-            ("dwInfoVersion", wintypes.ULONG),
-            ("pbNonce", ctypes.c_void_p),
-            ("cbNonce", wintypes.ULONG),
-            ("pbAuthData", ctypes.c_void_p),
-            ("cbAuthData", wintypes.ULONG),
-            ("pbTag", ctypes.c_void_p),
-            ("cbTag", wintypes.ULONG),
-            ("pbMacContext", ctypes.c_void_p),
-            ("cbMacContext", wintypes.ULONG),
-            ("cbAAD", wintypes.ULONG),
-            ("cbData", ctypes.c_ulonglong),
-            ("dwFlags", wintypes.ULONG),
-        ]
-
-def _bcrypt_check(status: int, context: str) -> None:
-    if int(status) == 0:
-        return
-    raise OSError(int(status), f"{context} (NTSTATUS=0x{int(status) & 0xFFFFFFFF:08X})")
-
-def _cng_aes_gcm_encrypt(*, key: bytes, nonce: bytes, plaintext: bytes, aad: bytes) -> Tuple[bytes, bytes]:
-    if not _BCRYPT_AVAILABLE or _bcrypt is None:
-        raise RuntimeError("AES-GCM backend unavailable.")
-    _bcrypt_init()
-    if len(key) not in (16, 24, 32):
-        raise ValueError("Invalid AES key length.")
-
-    h_alg = ctypes.c_void_p()
-    _bcrypt_check(_bcrypt.BCryptOpenAlgorithmProvider(ctypes.byref(h_alg), "AES", None, 0), "BCryptOpenAlgorithmProvider")
-    h_key = ctypes.c_void_p()
-    try:
-        mode = ctypes.create_unicode_buffer("ChainingModeGCM")
-        _bcrypt_check(
-            _bcrypt.BCryptSetProperty(h_alg, "ChainingMode", mode, ctypes.sizeof(mode), 0),
-            "BCryptSetProperty(ChainingMode)",
-        )
-
-        obj_len = wintypes.ULONG()
-        cb_result = wintypes.ULONG()
-        _bcrypt_check(
-            _bcrypt.BCryptGetProperty(
-                h_alg, "ObjectLength", ctypes.byref(obj_len), ctypes.sizeof(obj_len), ctypes.byref(cb_result), 0
-            ),
-            "BCryptGetProperty(ObjectLength)",
-        )
-        key_object = ctypes.create_string_buffer(int(obj_len.value))
-        key_buf = ctypes.create_string_buffer(key, len(key))
-        _bcrypt_check(
-            _bcrypt.BCryptGenerateSymmetricKey(
-                h_alg, ctypes.byref(h_key), key_object, int(obj_len.value), key_buf, len(key), 0
-            ),
-            "BCryptGenerateSymmetricKey",
-        )
-
-        nonce_buf = ctypes.create_string_buffer(nonce, len(nonce))
-        aad_buf = ctypes.create_string_buffer(aad, len(aad)) if aad else None
-        tag_buf = ctypes.create_string_buffer(16)
-
-        auth = _BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO()
-        auth.cbSize = ctypes.sizeof(_BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO)
-        auth.dwInfoVersion = 1
-        auth.pbNonce = ctypes.cast(nonce_buf, ctypes.c_void_p)
-        auth.cbNonce = len(nonce)
-        if aad_buf is not None:
-            auth.pbAuthData = ctypes.cast(aad_buf, ctypes.c_void_p)
-            auth.cbAuthData = len(aad)
-        else:
-            auth.pbAuthData = None
-            auth.cbAuthData = 0
-        auth.pbTag = ctypes.cast(tag_buf, ctypes.c_void_p)
-        auth.cbTag = 16
-        auth.pbMacContext = None
-        auth.cbMacContext = 0
-        auth.cbAAD = 0
-        auth.cbData = 0
-        auth.dwFlags = 0
-
-        in_buf = ctypes.create_string_buffer(plaintext, len(plaintext))
-        out_buf = ctypes.create_string_buffer(len(plaintext))
-        out_len = wintypes.ULONG()
-        _bcrypt_check(
-            _bcrypt.BCryptEncrypt(
-                h_key,
-                in_buf,
-                len(plaintext),
-                ctypes.byref(auth),
-                None,
-                0,
-                out_buf,
-                len(out_buf),
-                ctypes.byref(out_len),
-                0,
-            ),
-            "BCryptEncrypt",
-        )
-        return out_buf.raw[: int(out_len.value)], tag_buf.raw[:16]
-    finally:
-        try:
-            if h_key:
-                _bcrypt.BCryptDestroyKey(h_key)
-        except Exception:
-            pass
-        try:
-            if h_alg:
-                _bcrypt.BCryptCloseAlgorithmProvider(h_alg, 0)
-        except Exception:
-            pass
-
-def _cng_aes_gcm_decrypt(*, key: bytes, nonce: bytes, ciphertext: bytes, tag: bytes, aad: bytes) -> bytes:
-    if not _BCRYPT_AVAILABLE or _bcrypt is None:
-        raise RuntimeError("AES-GCM backend unavailable.")
-    _bcrypt_init()
-    if len(key) not in (16, 24, 32):
-        raise ValueError("Invalid AES key length.")
-
-    h_alg = ctypes.c_void_p()
-    _bcrypt_check(_bcrypt.BCryptOpenAlgorithmProvider(ctypes.byref(h_alg), "AES", None, 0), "BCryptOpenAlgorithmProvider")
-    h_key = ctypes.c_void_p()
-    try:
-        mode = ctypes.create_unicode_buffer("ChainingModeGCM")
-        _bcrypt_check(
-            _bcrypt.BCryptSetProperty(h_alg, "ChainingMode", mode, ctypes.sizeof(mode), 0),
-            "BCryptSetProperty(ChainingMode)",
-        )
-
-        obj_len = wintypes.ULONG()
-        cb_result = wintypes.ULONG()
-        _bcrypt_check(
-            _bcrypt.BCryptGetProperty(
-                h_alg, "ObjectLength", ctypes.byref(obj_len), ctypes.sizeof(obj_len), ctypes.byref(cb_result), 0
-            ),
-            "BCryptGetProperty(ObjectLength)",
-        )
-        key_object = ctypes.create_string_buffer(int(obj_len.value))
-        key_buf = ctypes.create_string_buffer(key, len(key))
-        _bcrypt_check(
-            _bcrypt.BCryptGenerateSymmetricKey(
-                h_alg, ctypes.byref(h_key), key_object, int(obj_len.value), key_buf, len(key), 0
-            ),
-            "BCryptGenerateSymmetricKey",
-        )
-
-        nonce_buf = ctypes.create_string_buffer(nonce, len(nonce))
-        aad_buf = ctypes.create_string_buffer(aad, len(aad)) if aad else None
-        tag_buf = ctypes.create_string_buffer(tag, len(tag))
-
-        auth = _BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO()
-        auth.cbSize = ctypes.sizeof(_BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO)
-        auth.dwInfoVersion = 1
-        auth.pbNonce = ctypes.cast(nonce_buf, ctypes.c_void_p)
-        auth.cbNonce = len(nonce)
-        if aad_buf is not None:
-            auth.pbAuthData = ctypes.cast(aad_buf, ctypes.c_void_p)
-            auth.cbAuthData = len(aad)
-        else:
-            auth.pbAuthData = None
-            auth.cbAuthData = 0
-        auth.pbTag = ctypes.cast(tag_buf, ctypes.c_void_p)
-        auth.cbTag = len(tag)
-        auth.pbMacContext = None
-        auth.cbMacContext = 0
-        auth.cbAAD = 0
-        auth.cbData = 0
-        auth.dwFlags = 0
-
-        in_buf = ctypes.create_string_buffer(ciphertext, len(ciphertext))
-        out_buf = ctypes.create_string_buffer(len(ciphertext))
-        out_len = wintypes.ULONG()
-        _bcrypt_check(
-            _bcrypt.BCryptDecrypt(
-                h_key,
-                in_buf,
-                len(ciphertext),
-                ctypes.byref(auth),
-                None,
-                0,
-                out_buf,
-                len(out_buf),
-                ctypes.byref(out_len),
-                0,
-            ),
-            "BCryptDecrypt",
-        )
-        return out_buf.raw[: int(out_len.value)]
-    finally:
-        try:
-            if h_key:
-                _bcrypt.BCryptDestroyKey(h_key)
-        except Exception:
-            pass
-        try:
-            if h_alg:
-                _bcrypt.BCryptCloseAlgorithmProvider(h_alg, 0)
-        except Exception:
-            pass
-# ---------- Qt6 enum shims (keep PyQt5-style constants working) ----------
-# Paste directly below your current Qt imports.
-
-# Alignment flags
 if hasattr(Qt, "AlignmentFlag"):
     Qt.AlignLeft    = Qt.AlignmentFlag.AlignLeft
     Qt.AlignRight   = Qt.AlignmentFlag.AlignRight
@@ -410,23 +343,61 @@ if hasattr(Qt, "AlignmentFlag"):
     Qt.AlignCenter  = Qt.AlignmentFlag.AlignCenter
     Qt.NoFocus      = Qt.FocusPolicy.NoFocus
 
-# Scrollbar policies
+
 if hasattr(Qt, "ScrollBarPolicy"):
     Qt.ScrollBarAlwaysOff = Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     Qt.ScrollBarAsNeeded  = Qt.ScrollBarPolicy.ScrollBarAsNeeded
 
-# Table/list selection behavior/mode
+
 if not hasattr(QAbstractItemView, "SelectRows"):
     QAbstractItemView.SelectRows      = QAbstractItemView.SelectionBehavior.SelectRows
+
+
 if not hasattr(QAbstractItemView, "SingleSelection"):
     QAbstractItemView.SingleSelection = QAbstractItemView.SelectionMode.SingleSelection
 
-# Header resize modes
+
 if not hasattr(QHeaderView, "Stretch"):
     QHeaderView.Stretch          = QHeaderView.ResizeMode.Stretch
     QHeaderView.ResizeToContents = QHeaderView.ResizeMode.ResizeToContents
     QHeaderView.Interactive      = QHeaderView.ResizeMode.Interactive
-    
+
+
+class NoEnterInPopupsFilter(QObject):
+    """
+    Prevent Enter/Return from activating dialog buttons in popup windows.
+
+    This is intentionally scoped to QDialog-based windows (including QMessageBox).
+    Enter is still allowed for multi-line text editors.
+    """
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: ARG002 - Qt signature
+        try:
+            if event.type() != QEvent.Type.KeyPress:
+                return False
+
+            key = event.key()
+            if key not in (Qt.Key_Return, Qt.Key_Enter):
+                return False
+
+            app = QApplication.instance()
+            if app is None:
+                return False
+
+            active = app.activeModalWidget() or app.activeWindow()
+            if active is None or not isinstance(active, QDialog):
+                return False
+
+            focus = app.focusWidget()
+            if focus is not None:
+                if isinstance(focus, (QTextEdit, QPlainTextEdit)):
+                    return False
+
+            event.accept()
+            return True
+        except Exception:
+            return False
+
 
 class _WinHotkeyFilter(QAbstractNativeEventFilter):
     """
@@ -485,572 +456,44 @@ class _FunctionRunnable(QRunnable):
             pass
 
 
-from main import RobloxManager, ProcessManager, GameLauncher
-from cookie_extractor import CookieExtractor
-from RAM_export import transform         # re-use your parsing helper
-from main import (
-    limit_strap_helpers,
-    limit_roblox_crash_handlers,
-    limit_msedgewebview2_processes,
-)
-from log_utils import (
-    LogLookupResult,
-    PreconnectTracker,
-    find_log_for_username,
-    find_log_match,
-    get_roblox_log_index,
-)
-from biomes import biome_names, biome_meta, biome_duration
-from bes_event_holds import migrate_event_holds, normalize_event_holds
-from utilities_tab import (
-    DEFAULT_UTILITY_TIMINGS,
-    UTILITY_DELAY_MAX_SECONDS,
-    build_utilities_widget,
-    normalize_utility_timings,
-    _BlockWorker,
-    _extract_place_id_from_text,
-    _format_psl_place_history_label,
-    _load_psl_place_id_history,
-    _PSLOpts,
-    _PSLWorker,
-    _save_psl_place_id_history,
-    _UnblockWorker,
-    _set_config_manager,
-    shutdown_UTILITIES_tab,
-)
-from trimmer import setup_TRIMMER_tab
-from roblox_log_cleanup import (
-    CleanupResult as RobloxLogCleanupResult,
-    DEFAULT_CONFIG as ROBLOX_LOG_CLEANUP_DEFAULT_CONFIG,
-    SETTINGS_KEY as ROBLOX_LOG_CLEANUP_SETTINGS_KEY,
-    cleanup_inactive_log_files,
-    get_roblox_logs_dir,
-    inactive_seconds as roblox_log_cleanup_inactive_seconds,
-    normalize_cleanup_config as normalize_roblox_log_cleanup_config,
-)
-from roblox_global_settings import (
-    GlobalBasicSettingsDocument,
-    GlobalBasicSettingsError,
-    InvalidSettingValue,
-    ProfileError,
-    RobloxSettingsProfileStore,
-    get_global_basic_settings_path,
-    get_profiles_directory,
-    is_file_read_only,
-    set_file_read_only,
-)
-from merchant_fix import (
-    SMART_BLOCK_TRIGGER_BOSS_RAID_UI,
-    SMART_BLOCK_TRIGGER_MENU_EXIT,
-    SMART_USER_SCOPE_BLACKLIST,
-    SMART_USER_SCOPE_WHITELIST,
-    clear_roblox_storage,
-    close_roblox_processes,
-    get_merchant_fix_controller,
-    get_merchant_fix_log_path,
-    get_roblox_storage_dir,
-    is_classic_block_active,
-)
-from discord_account_control import (
-    DiscordBotService, format_discord_ids, normalize_discord_ids,
-    linked_role_config_error, normalize_linked_role_config,
-)
-from found_stats import FoundStatsMixin
-from launch_priority import (
-    DEFAULT_LAUNCH_PRIORITY,
-    LAUNCH_LAST_ONCE_STATE_KEY,
-    MAX_LAUNCH_PRIORITY,
-    MIN_LAUNCH_PRIORITY,
-    coerce_launch_priority,
-    consume_launch_last_once,
-    launch_queue_sort_key,
-    mark_launch_last_once,
-    sort_user_ids_by_launch_priority,
-    sort_user_items_by_launch_priority,
-)
-from cap_watchdog import (
-    DEFAULT_CAP_WATCHDOG_SETTINGS,
-    increment_cap_counter,
-    normalize_cap_watchdog_settings,
-)
-# Exclude NORMAL from the Settings table (still exists internally, we just don't offer it as a toggle)
 GUI_BIOME_NAMES = [b for b in biome_names() if str(b).upper() != "NORMAL"]
+
+
 HARD_EVERYONE_BIOMES = {"GLITCHED", "DREAMSPACE", "CYBERSPACE"}
+
+
 WEBHOOK_ROLE_PINGS_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+
+
 WEBHOOK_USER_FILTER_MODE_ROLE = int(Qt.ItemDataRole.UserRole) + 2
+
+
 AUTO_ACTION_LINK_BORDER_ROLE = int(Qt.ItemDataRole.UserRole) + 3
-from multiscope_process import MultiScopeProcessProxy
-from app_version import APP_FOOTER, APP_VERSION_LABEL
-from events import EVENTS, EVENT_FILTER_IDS, build_event_payload, event_id_for_filter, get_event_ocr_preset, normalize_event_webhooks
-from antiafk import AntiAFK
-from ocr_worker import (
-    OCRWorker,
-    enum_roblox_windows,
-    capture_window_image,
-    normalize_capture_mode,
-    preprocess_for_ocr,
-    ColorFilter,
-    get_default_ocr_filters,
-    get_ocr_device_summary,
-    get_ocr_available_devices,
-    compute_frame_hash,
-    frame_hash_diff_percent,
-    read_window_ocr_text_once,
-)
 
-OCR_MERCHANT_FILTER_IDS = {"merchant_jester", "merchant_mari", "merchant_rin"}
-OCR_MERCHANT_FILTER_NAMES = {"jester", "mari", "rin", "white_text", "purple_text", "orange_text"}
-MISC_DISABLE_LOG_MERCHANTS_WHEN_OCR_ACTIVE_KEY = (
-    "disable_log_based_merchant_detection_when_ocr_merchants_enabled"
-)
-MISC_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY = "bes_wait_for_username_in_logs"
-LEGACY_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY = "wait_for_username_in_logs"
-BES_LOG_CONFIRMATIONS_STATE_KEY = "bes_log_confirmed_processes"
-
-
-def _bes_wait_for_username_in_logs_from_settings(settings_cfg: object) -> bool:
-    """Read the Misc setting, falling back to the former BES key during migration."""
-    if not isinstance(settings_cfg, dict):
-        return True
-    misc_cfg = settings_cfg.get("misc")
-    if isinstance(misc_cfg, dict) and MISC_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY in misc_cfg:
-        return bool(misc_cfg.get(MISC_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY, True))
-    bes_cfg = settings_cfg.get("bes")
-    if isinstance(bes_cfg, dict) and LEGACY_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY in bes_cfg:
-        return bool(bes_cfg.get(LEGACY_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY, True))
-    return True
-
-
-def _normalize_user_filter_mode(raw: object) -> str:
-    value = str(raw or "").strip().lower()
-    if value in {"blacklist", "blocklist", "exclude", "denylist", "deny"}:
-        return "blacklist"
-    return "whitelist"
-
-
-def _candidate_ocr_filters_from_cfg(ocr_cfg: object) -> List[dict]:
-    if not isinstance(ocr_cfg, dict):
-        return []
-
-    raw_filters = ocr_cfg.get("filters")
-    if isinstance(raw_filters, list) and raw_filters:
-        return [item for item in raw_filters if isinstance(item, dict)]
-
-    legacy_filters = ocr_cfg.get("color_filters")
-    if isinstance(legacy_filters, list) and legacy_filters:
-        return [item for item in legacy_filters if isinstance(item, dict)]
-
-    try:
-        defaults = get_default_ocr_filters()
-    except Exception:
-        defaults = []
-    return [item for item in defaults if isinstance(item, dict)]
-
-
-def _ocr_merchant_filters_enabled_in_cfg(ocr_cfg: object) -> bool:
-    if not isinstance(ocr_cfg, dict):
-        return False
-    if not bool(ocr_cfg.get("enabled", False)):
-        return False
-
-    for spec in _candidate_ocr_filters_from_cfg(ocr_cfg):
-        if not bool(spec.get("enabled", True)):
-            continue
-        filter_id = str(spec.get("id") or spec.get("filter_id") or "").strip()
-        behavior = str(spec.get("behavior") or "").strip().lower()
-        name = str(spec.get("name") or "").strip().lower()
-        if (
-            filter_id in OCR_MERCHANT_FILTER_IDS
-            or behavior == "merchant"
-            or name in OCR_MERCHANT_FILTER_NAMES
-        ):
-            return True
-    return False
-
-
-def _should_disable_log_based_merchant_detection(settings_cfg: object) -> bool:
-    if not isinstance(settings_cfg, dict):
-        return False
-    misc_cfg = settings_cfg.get("misc")
-    if not isinstance(misc_cfg, dict):
-        misc_cfg = {}
-    if not bool(misc_cfg.get(MISC_DISABLE_LOG_MERCHANTS_WHEN_OCR_ACTIVE_KEY, True)):
-        return False
-    return _ocr_merchant_filters_enabled_in_cfg(settings_cfg.get("ocr"))
-
-
-def _filter_multiscope_rows(rows: list, user_ids: Iterable[str]) -> list:
-    """Keep queued/resume snapshots consistent with the current account roster."""
-    allowed = set(user_ids)
-    filtered = []
-    for row in rows or []:
-        if not isinstance(row, dict):
-            continue
-        users = [str(uid) for uid in (row.get("users") or []) if str(uid) in allowed]
-        if not users:
-            continue
-        if users == row.get("users"):
-            filtered.append(row)
-            continue
-        current = {**row, "users": users}
-        menu = {str(uid): value for uid, value in (row.get("in_menu_by_uid") or {}).items()
-                if str(uid) in users}
-        timestamps = {str(uid): value for uid, value in (row.get("last_menu_ts_by_uid") or {}).items()
-                      if str(uid) in users}
-        current["in_menu_by_uid"] = menu
-        current["last_menu_ts_by_uid"] = timestamps
-        known = [(float(timestamps.get(uid, 0.0) or 0.0), uid, bool(value))
-                 for uid, value in menu.items() if value is not None]
-        if known:
-            timestamp, _uid, value = max(known)
-            current.update(in_menu=value, last_menu_ts=timestamp)
-        else:
-            current.update(in_menu=None, last_menu_ts=0.0)
-        filtered.append(current)
-    return filtered
-
-
-def _restore_multiscope_cached_state(rows: list, cached_rows: list) -> list:
-    """Restore display state without replacing the fresh snapshot's membership."""
-    if not rows:
-        return list(cached_rows or [])
-    cached_by_server = {
-        str(row.get("server_key") or row.get("server") or ""): row
-        for row in cached_rows or [] if isinstance(row, dict)
-    }
-    restored = []
-    for row in rows:
-        has_signal = (
-            row.get("in_menu") is not None
-            or row.get("last_biome", row.get("biome"))
-            or row.get("last_merchant", row.get("merchant"))
-            or row.get("events")
-        )
-        key = str(row.get("server_key") or row.get("server") or "")
-        cached = cached_by_server.get(key)
-        matching = _filter_multiscope_rows([cached], row.get("users") or []) if cached else []
-        if has_signal or not matching:
-            restored.append(row)
-            continue
-        current = dict(row)
-        for name in ("in_menu", "last_menu_ts", "last_biome", "biome", "biome_age",
-                     "last_merchant", "merchant", "merchant_age", "events"):
-            if name in matching[0]:
-                current[name] = matching[0][name]
-        for name in ("in_menu_by_uid", "last_menu_ts_by_uid"):
-            current[name] = {**(row.get(name) or {}), **(matching[0].get(name) or {})}
-        restored.append(current)
-    return restored
 
 _SECONDS_PER_DAY = 86400.0
+
+
 _ACTIVITY_FRESH_DAYS = 1.0
+
+
 _ACTIVITY_STALE_DAYS = 30.0
-_ANTIAFK_AUTO_ACTION_OVERDUE_MIN_DEFAULT = 10.0
+
+
 _AUTO_ACTION_ANTIAFK_PAUSE_GUARD_S = 30.0
+
+
 _ACTIVITY_TIMESTAMP_ROLE = int(Qt.ItemDataRole.UserRole) + 50
+
+
 _LAUNCH_PRIORITY_STATUS_ROLE = int(Qt.ItemDataRole.UserRole) + 51
+
+
 _TABLE_ACTIONS_ROLE = int(Qt.ItemDataRole.UserRole) + 52
+
+
 _TABLE_ACTION_UID_ROLE = int(Qt.ItemDataRole.UserRole) + 53
 
-
-def _coerce_activity_timestamp(value: object) -> float:
-    try:
-        if value is None:
-            return 0.0
-        if isinstance(value, (int, float)):
-            return float(value)
-        text = str(value or "").strip()
-        if not text:
-            return 0.0
-        try:
-            return float(text)
-        except Exception:
-            pass
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        try:
-            return float(datetime.fromisoformat(text).timestamp())
-        except Exception:
-            return 0.0
-    except Exception:
-        return 0.0
-
-
-def _activity_days_since(timestamp: object, *, now: Optional[float] = None) -> Optional[float]:
-    ts = _coerce_activity_timestamp(timestamp)
-    if ts <= 0:
-        return None
-    try:
-        ref = float(time.time() if now is None else now)
-        return max(0.0, (ref - float(ts)) / _SECONDS_PER_DAY)
-    except Exception:
-        return None
-
-
-def _activity_tooltip(timestamp: object) -> str:
-    ts = _coerce_activity_timestamp(timestamp)
-    days = _activity_days_since(ts)
-    if ts <= 0 or days is None:
-        return "Never launched"
-    try:
-        launched = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        launched = "Unknown"
-    return f"Last launched: {launched}\nActivity age: {days:.3f} days"
-
-
-_BULK_DELETE_FLAG_LABELS = {
-    "disabled": "Disabled",
-    "bad": "Bad Cookie",
-    "cap": "Captcha Lock",
-}
-
-
-def _matches_bulk_user_delete_filters(
-    user_info: object,
-    *,
-    use_inactivity: bool,
-    inactive_days: int,
-    include_never_launched: bool,
-    selected_flags: Sequence[str],
-    match_all_flags: bool = False,
-    now: Optional[float] = None,
-) -> bool:
-    """Return whether a user matches the guarded bulk-delete criteria."""
-    if not isinstance(user_info, dict):
-        return False
-
-    flag_keys = [str(key) for key in selected_flags if str(key) in _BULK_DELETE_FLAG_LABELS]
-    if not bool(use_inactivity) and not flag_keys:
-        # An empty filter must never behave like "delete everything". The dialog
-        # exposes that destructive operation through a separate confirmed action.
-        return False
-
-    if bool(use_inactivity):
-        timestamp = _coerce_activity_timestamp(user_info.get("last_launch", 0.0))
-        if timestamp <= 0:
-            if not bool(include_never_launched):
-                return False
-        else:
-            age = _activity_days_since(timestamp, now=now)
-            if age is None or age < max(0, int(inactive_days)):
-                return False
-
-    if flag_keys:
-        values = [bool(user_info.get(key, False)) for key in flag_keys]
-        if bool(match_all_flags):
-            if not all(values):
-                return False
-        elif not any(values):
-            return False
-
-    return True
-
-# --- Auto Item engine (local module) ---
-try:
-    from auto_actions_automation import AutoActionEngine as AutoItemEngine  # type: ignore
-except Exception:  # pragma: no cover
-    AutoItemEngine = None  # type: ignore
-
-# --- BES limiter (local module) ---
-try:
-    from bes_limiter import BESMultiProcessController  # type: ignore
-except Exception:  # pragma: no cover
-    BESMultiProcessController = None  # type: ignore
-
-# --- minimal crash logging (EXE-safe, AV-friendly) ---
-import os, sys, atexit, logging, logging.handlers, threading, warnings, faulthandler, signal, uuid
-from pathlib import Path
-
-# Put logs in Jaram folder
-_log_dir = Path(os.getenv("APPDATA", Path.home())) / "Jaram" / "logs"
-_log_dir.mkdir(parents=True, exist_ok=True)
-LOGFILE = _log_dir / "JARAM.log"
-FAULT_LOGFILE = _log_dir / "JARAM_fault.log"
-GUI_WATCHDOG_LOGFILE = _log_dir / "JARAM_gui_watchdog.log"
-GUI_HEARTBEAT_TIMEOUT_SECONDS = 10.0
-GUI_HEARTBEAT_INTERVAL_MS = 1000
-
-_logger = logging.getLogger("jaram")
-_logger.setLevel(logging.INFO)
-
-# Rotate at ~1MB, keep 3 backups
-_handler = logging.handlers.RotatingFileHandler(
-    LOGFILE, maxBytes=1_000_000, backupCount=3, encoding="utf-8"
-)
-_formatter = logging.Formatter(
-    fmt="%(asctime)s [%(levelname)s] %(threadName)s %(name)s: %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
-_handler.setFormatter(_formatter)
-_logger.addHandler(_handler)
-
-# Also capture warnings->logging (no consoles needed)
-warnings.simplefilter("default")
-logging.captureWarnings(True)
-
-_fault_log_handle = None
-try:
-    _fault_log_handle = open(FAULT_LOGFILE, "a", encoding="utf-8", buffering=1)
-    faulthandler.enable(file=_fault_log_handle, all_threads=True)
-    if hasattr(signal, "SIGBREAK"):
-        try:
-            faulthandler.register(signal.SIGBREAK, file=_fault_log_handle, all_threads=True)
-        except Exception:
-            pass
-except Exception:
-    _fault_log_handle = None
-
-def _log_unhandled(exc_type, exc_value, exc_traceback):
-    try:
-        _logger.critical("Uncaught exception", exc_info=(exc_type, exc_value, exc_traceback))
-    except Exception:
-        pass
-
-# Main-thread uncaught exceptions
-sys.excepthook = _log_unhandled
-
-# Python 3.8+ thread exceptions
-def _thread_excepthook(args: threading.ExceptHookArgs):
-    _log_unhandled(args.exc_type, args.exc_value, args.exc_traceback)
-threading.excepthook = _thread_excepthook
-
-# Python "unraisable" (e.g., __del__ errors)
-def _unraisable_hook(unraisable):
-    try:
-        _logger.error("Unraisable exception: %r", unraisable.err_msg, exc_info=(unraisable.exc_type, unraisable.exc_value, unraisable.exc_traceback))
-    except Exception:
-        pass
-setattr(sys, "unraisablehook", _unraisable_hook)
-
-# Clean shutdown of handlers
-def _close_handlers():
-    try:
-        faulthandler.disable()
-    except Exception:
-        pass
-    for h in list(_logger.handlers):
-        try:
-            h.flush()
-            h.close()
-        except Exception:
-            pass
-        _logger.removeHandler(h)
-    try:
-        if _fault_log_handle is not None:
-            _fault_log_handle.flush()
-            _fault_log_handle.close()
-    except Exception:
-        pass
-atexit.register(_close_handlers)
-# --- end minimal crash logging ---
-
-
-_gui_watchdog_dump_lock = threading.Lock()
-
-
-def _write_all_thread_stacks(path: Path, stalled_for: float) -> None:
-    """Append a named stack for every live Python thread to a durable log."""
-    frames = sys._current_frames()
-    threads_by_id = {
-        int(thread.ident): thread
-        for thread in threading.enumerate()
-        if thread.ident is not None
-    }
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
-    with _gui_watchdog_dump_lock:
-        with target.open("a", encoding="utf-8", buffering=1) as handle:
-            handle.write("\n" + "=" * 88 + "\n")
-            handle.write(
-                f"Qt GUI heartbeat stall detected at {timestamp}; "
-                f"last heartbeat was {max(0.0, float(stalled_for)):.2f}s ago.\n"
-            )
-            handle.write(
-                f"PID {os.getpid()}; captured {len(frames)} Python thread stack(s).\n"
-            )
-            for thread_id, frame in sorted(frames.items(), key=lambda item: int(item[0])):
-                thread = threads_by_id.get(int(thread_id))
-                name = thread.name if thread is not None else "unknown"
-                daemon = thread.daemon if thread is not None else "unknown"
-                native_id = getattr(thread, "native_id", None) if thread is not None else None
-                handle.write(
-                    f"\n--- Thread name={name!r} ident={thread_id} "
-                    f"native_id={native_id} daemon={daemon} ---\n"
-                )
-                traceback.print_stack(frame, file=handle)
-            handle.write("--- End Qt GUI heartbeat stack dump ---\n")
-            handle.flush()
-            try:
-                os.fsync(handle.fileno())
-            except OSError:
-                pass
-
-
-class _QtHeartbeatWatchdog:
-    """Monitor a Qt-owned heartbeat from a daemon thread."""
-
-    def __init__(
-        self,
-        log_path: Path = GUI_WATCHDOG_LOGFILE,
-        *,
-        timeout_seconds: float = GUI_HEARTBEAT_TIMEOUT_SECONDS,
-        check_interval_seconds: float = 1.0,
-    ) -> None:
-        self.log_path = Path(log_path)
-        self.timeout_seconds = max(0.1, float(timeout_seconds))
-        self.check_interval_seconds = max(0.05, float(check_interval_seconds))
-        self._lock = threading.Lock()
-        self._last_heartbeat = time.monotonic()
-        self._stall_reported = False
-        self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-
-    def heartbeat(self, *, now: Optional[float] = None) -> None:
-        heartbeat_at = time.monotonic() if now is None else float(now)
-        with self._lock:
-            self._last_heartbeat = heartbeat_at
-            self._stall_reported = False
-
-    def _check_for_stall(self, *, now: Optional[float] = None) -> bool:
-        checked_at = time.monotonic() if now is None else float(now)
-        with self._lock:
-            delayed_for = max(0.0, checked_at - self._last_heartbeat)
-            if delayed_for <= self.timeout_seconds or self._stall_reported:
-                return False
-            self._stall_reported = True
-        try:
-            _write_all_thread_stacks(self.log_path, delayed_for)
-        except Exception:
-            # A watchdog must never take down the process it is observing.
-            pass
-        return True
-
-    def _run(self) -> None:
-        while not self._stop_event.wait(self.check_interval_seconds):
-            self._check_for_stall()
-
-    def start(self) -> None:
-        thread = self._thread
-        if thread is not None and thread.is_alive():
-            return
-        self._stop_event.clear()
-        self.heartbeat()
-        thread = threading.Thread(
-            target=self._run,
-            name="JARAM-QtHeartbeatWatchdog",
-            daemon=True,
-        )
-        self._thread = thread
-        thread.start()
-
-    def stop(self) -> None:
-        self._stop_event.set()
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=1.0)
-        self._thread = None
 
 def _get_icon_path():
 
@@ -1070,12 +513,21 @@ def _get_icon_path():
 
     return None
 
-# Lockout
+
 _BM_RELAXED = False          # latched once access marker is found
+
+
 _BM_LOCK_CONFIRMED = False   # latched once lock is enforced
+
+
 _ACCESS_ENV_NAME = "".join(chr(c) for c in (74, 65, 82, 65, 77, 95, 85, 78, 76, 79, 67, 75))
+
+
 _ACCESS_MARKER_NAME = "".join(chr(c) for c in (74, 65, 82, 65, 77, 46, 98, 105, 117))
+
+
 _DEV_ONLY_PACKAGE = "dev_only"
+
 
 def _bm_relaxed() -> bool:
     global _BM_RELAXED
@@ -1143,2490 +595,6 @@ def _bm_lock_enforced() -> bool:
     except Exception:
         # Fail closed if anything unexpected happens.
         return True
-
-_COOKIE_ENC_PREFIX_V1 = "enc_v1:"  # legacy (unsupported; reset required)
-_COOKIE_ENC_PREFIX_V2 = "enc_v2:"  # AES-GCM (password based)
-_COOKIE_ENC_SENTINEL = "JARAM_COOKIE_VERIFIER_v1"
-_COOKIE_KDF_ITERS_DEFAULT = 600000
-_COOKIE_KDF_ITERS_MIN = 100000  # Accept existing stores created with 200,000 iterations.
-_COOKIE_KDF_ITERS_MAX = 10000000
-_COOKIE_KDF_SALT_LEN = 16
-_COOKIE_GCM_NONCE_LEN = 12
-_COOKIE_GCM_TAG_LEN = 16
-_COOKIE_GCM_AAD = b"JARAM_COOKIE_v2"
-_DISCORD_TOKEN_ENC_PREFIX = "enc_discord_v1:"
-_DISCORD_TOKEN_GCM_AAD = b"JARAM_DISCORD_TOKEN_v1"
-_DISCORD_TOKEN_HIDDEN_SENTINEL = "__discord_token_hidden_by_cookie_lock__"
-_COOKIE_ENC_META_KEY = "__cookie_encryption__"
-_CREDENTIAL_ENC_PREFIX = "enc_key_v1:"
-_CREDENTIAL_HIDDEN = "__locked_credentials__"
-
-class ConfigManager:
-    _cookie_entropy: Optional[bytes] = None
-    _cookie_entropy_lock = threading.Lock()
-    _cookie_unlock_token = 0
-
-    def __init__(self):
-        self.app_name = "JARAM"  
-        self.config_dir = self._get_config_directory()
-        self.users_file = self.config_dir / "users.json"
-        self.settings_file = self.config_dir / "settings.json"
-        self.cookie_rotation_journal_file = self.config_dir / "cookie_password_change.pending.json"
-        self.manager_pause_state_file = self.config_dir / "manager_pause_state.json"
-        self.backup_dir = self.config_dir / "backups"
-        self._json_write_lock = threading.RLock()
-        
-
-        self._ensure_directories()
-
-        self.default_settings = {
-            "window_limit": 1,
-            "spares_mode": False,            # ← NEW: launch ~half of good accounts
-            "spares_fraction": "1/2",
-            "timeouts": {
-                "offline": 25,
-                "launch_delay": 10,
-                "initial_delay": 10,
-                "kill_timeout": 1740,
-                "poll_interval": 10,
-                "handoff_lead": 25,          # ← NEW: seconds before kill to pre-join spare
-                "early_join_window": 90,     # ← NEW: lookahead to avoid backlog spikes
-                "webhook_url": "",
-                "ping_message": "",
-            },
-            "alerts": {
-                "webhook_url": "",
-                "blackout_ping": "",
-                "cap_message": "",
-                "bad_message": "",
-                "hourly_users_report_enabled": False,
-                "hourly_users_report_interval_hours": 1,
-            },
-            "webhooks": [],
-            "event_webhooks": normalize_event_webhooks([]),
-            "discord_control": {
-                "enabled": False,
-                "token": "",
-                "admin_user_ids": [],
-                "admin_role_ids": [],
-                "allow_discord_admin_permission": True,
-                "linked_role": {"enabled": False, "guild_id": "", "role_id": ""},
-            },
-            "multiscope": {
-                "webhooks": [],   # ← NEW
-                "enable_jester": True,
-                "enable_mari": True,
-                "enable_rin": True,
-                "merchant_detection_mode": "asset_id",
-                "jester_ping": "",
-                "mari_ping": "",
-                "rin_ping": "",
-                "merchant_rate_limit": 15,   # seconds (global cooldown for merchant alerts)
-                "biome_min_interval": 2,     # seconds per server (dampen bursts)
-            },
-            "ocr": {
-                "enabled": False,             # current desired state
-                "only_mapped_pids": False,
-                "workers": 1,
-                "max_captures_per_second": 20,
-                "batch_delay_seconds": 1.0,
-                "processing_mode": "separate",
-                "capture_mode": "printwindow",
-                "use_preprocess": True,
-                "frame_diff_tolerance": 2,    # percent (skip OCR if frame changes <= this)
-                "log_ocr_text": False,        # debug: include OCR text in OCR log
-                "log_loop": True,             # include per-loop "[Loop N]" logs in OCR log
-                "device_id": None,            # None => auto/default
-                "roi": {"x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0},
-                "shared_areas": [],
-                "filters": get_default_ocr_filters(),
-            },
-            "misc": {
-                MISC_SYNC_WINDOWS_CLOCK_ON_STARTUP_KEY: False,
-                "skip_webhook_unknown_context": True,
-                "disable_log_based_merchant_detection_when_ocr_merchants_enabled": True,
-                "log_confirmed_launch_mode": False,
-                "bes_wait_for_username_in_logs": True,
-                "disable_manager_bad_marking": False,
-                "msedgewebview2_limiter_enabled": True,
-                "hide_discord_tabs": True,
-            },
-            "cap_watchdog": dict(DEFAULT_CAP_WATCHDOG_SETTINGS),
-            "ui": {
-                "show_tutorial_menu": False,
-                "webhooks_hidden_biomes": [],
-                "show_selected_sets_bes_exempt_slot1": False,
-            },
-            "utilities": {
-                **DEFAULT_UTILITY_TIMINGS,
-                "psl_place_id_history": [],
-            },
-            "roblox_window_geometry": {
-                # When enabled, each newly launched Roblox window gets a size/position check.
-                # If it differs from the recorded geometry, we move/resize it to match and retry once after 5 seconds on failure.
-                "enforce_on_launch": False,
-                "x": 0,
-                "y": 0,
-                "w": 0,
-                "h": 0,
-            },
-            "cookie_encryption": {
-                "enabled": False,
-                "prompted": False,
-                "kdf_salt": "",
-                "kdf_iters": _COOKIE_KDF_ITERS_DEFAULT,
-                "verifier": "",
-                "version": 2,
-            },
-
-            "antiafk": {
-                "antiafk_enabled": False,
-                "multi_instance_enabled": False,
-                "antiafk_interval": 120,
-                "antiafk_action": "space",
-                "antiafk_alt_delay_ms": 400,
-                "antiafk_dev_mode": False,
-                "antiafk_menu_autoreconnect": False,
-                # Alerts shortly before Anti-AFK runs.
-                "antiafk_alert_sound": False,
-                "antiafk_alert_tooltip": False,
-                "antiafk_alert_lead_s": 3.0,
-                # BES integration: optionally unthrottle targets shortly before sending inputs.
-                "antiafk_unthrottle_enabled": False,
-                "antiafk_unthrottle_batch_size": 5,
-                "antiafk_unthrottle_lead_s": 3.0,
-            },
-
-              "auto_item": {
-                   "enabled": False,
-                   "tick_interval": 1.0,
-                   "click_delay": 0.2,
-                   "antiafk_auto_action_overdue_min": _ANTIAFK_AUTO_ACTION_OVERDUE_MIN_DEFAULT,
-                   "disable_mouse_move": False,
-                   "menu_debug": False,
-                   "toggle_hotkey": "Ctrl+Alt+Space",
-                   "user_filter_mode": "whitelist",
-                   "users": [],
-                   "presets": [],
-                   "action_presets": [],
-                   "items": [],
-              },
-
-            "bes": {
-                "enabled": False,
-                "cycle_ms": 50,
-                "throttle_mode": "all_threads",
-                "smart_thread_count": 4,
-                "menu_throttle_percent": 85,
-                "game_throttle_percent": 50,
-                # Keep the menu throttle briefly after a confirmed menu exit.
-                "menu_exit_delay_seconds": 0.0,
-                # Exactly 3 slots (strings). Empty/None => unused.
-                "exempt_users": ["", "", ""],
-                # Auto Item integration: unthrottle lead seconds before actions.
-                "auto_item_lead_s": 3.0,
-                # Keep unthrottled briefly after actions (small grace).
-                "auto_item_grace_s": 1.0,
-                "event_holds": {"enabled": False, "events": {}},
-            },
-
-            "trimmer": {
-                "enabled": False,
-                "interval_s": 15,
-                "use_threshold": True,
-                "threshold_mb": 1024.0,
-            },
-
-            "roblox_log_cleanup": dict(ROBLOX_LOG_CLEANUP_DEFAULT_CONFIG),
-
-            "merchant_fix": {
-                "smart_enabled": False,
-                "smart_block_trigger": SMART_BLOCK_TRIGGER_BOSS_RAID_UI,
-                "post_marker_delay_seconds": 0.0,
-                "smart_user_scope": SMART_USER_SCOPE_BLACKLIST,
-                "smart_user_ids": [],
-            },
-
-        }
-
-
-        self.default_user_structure = {
-            "username": "",
-            "cookie": "",
-            "private_server_link": "",
-            "place": "",
-            "last_launch": 0.0,
-            "bad": False,
-            "cap": False,
-            "disabled": False,
-            "alternate_launch": False,
-            "launch_priority": DEFAULT_LAUNCH_PRIORITY,
-            "skip_reconnect_on_log_disconnect": False,
-            "discord_user_ids": [],
-        }
-
-        # Re-entrant because some cache update paths call helper methods that
-        # also consult cached settings/users.
-        self._cache_lock = threading.RLock()
-        self._users_cache_mtime: float = -1.0
-        self._users_cache: dict = {}
-        self._users_cache_unlock_token: int = -1
-        self._users_cache_generation: int = 0
-        self._users_runtime_signature_generation: int = -1
-        self._users_runtime_signature: bytes = b""
-        self._users_catalog_signature_generation: int = -1
-        self._users_catalog_signature: tuple = ()
-        self._raw_cookie_cache: dict = {}
-        self._settings_cache_mtime: float = -1.0
-        self._settings_cache: dict = {}
-        self._settings_cache_unlock_token: int = -1
-        self._settings_raw_encrypted_discord_token: str = ""
-        self._cookie_last_error: str = ""
-        self._users_file_cookie_meta: dict = {}
-        self._users_file_has_encrypted_cookies: bool = False
-        if not self._recover_pending_cookie_password_change():
-            raise RuntimeError(self.get_cookie_error())
-        self._prime_users_file_cookie_encryption_meta()
-        
-
-    def _get_config_directory(self):
-        if os.name == 'nt':  
-            appdata = os.environ.get('APPDATA')
-            if appdata:
-                return Path(appdata) / self.app_name
-
-        return Path.home() / f".{self.app_name.lower()}"
-
-    def _ensure_directories(self):
-        try:
-            self.config_dir.mkdir(parents=True, exist_ok=True)
-            self.backup_dir.mkdir(parents=True, exist_ok=True)
-        except Exception as e:
-            pass
-
-    def _create_backup(self, file_path):
-        if not file_path.exists():
-            return
-
-        try:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_name = f"{file_path.stem}_{timestamp}.json"
-            backup_path = self.backup_dir / backup_name
-
-            shutil.copy2(file_path, backup_path)
-
-            self._cleanup_old_backups(file_path.stem)
-        except Exception as e:
-            pass
-
-    def _create_settings_backup(self, prepared_settings: Optional[dict] = None) -> None:
-        if not self.settings_file.exists():
-            return
-        try:
-            loaded = json.loads(self.settings_file.read_text(encoding="utf-8"))
-            if not isinstance(loaded, dict):
-                return
-            values = loaded.get("credentials") or {}
-            token = str((loaded.get("discord_control") or {}).get("token") or "")
-            has_ciphertext = self._is_discord_token_encrypted(token) or any(
-                str(value or "").startswith(_CREDENTIAL_ENC_PREFIX) for value in values.values()
-            )
-            # Existing ciphertext belongs to the old password metadata. On initial
-            # enable, protect every old plaintext secret with the newly enabled key.
-            if not has_ciphertext and isinstance(prepared_settings, dict):
-                loaded["cookie_encryption"] = copy.deepcopy(prepared_settings.get("cookie_encryption", {}))
-                prepared_discord = prepared_settings.get("discord_control")
-                protecting = bool(self._get_cookie_encryption_settings(prepared_settings).get("enabled"))
-                if protecting and token and isinstance(prepared_discord, dict) and not prepared_discord.get("token"):
-                    loaded["discord_control"]["token"] = ""
-                prepared_credentials = prepared_settings.get("credentials") or {}
-                for name, value in list(values.items()):
-                    if protecting and value and name in prepared_credentials and not prepared_credentials[name]:
-                        values[name] = ""
-            protected = self._prepare_settings_for_save(loaded)
-            if protected is None:
-                return
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_path = self.backup_dir / f"{self.settings_file.stem}_{timestamp}.json"
-            self._safe_write_json(backup_path, protected)
-            self._cleanup_old_backups(self.settings_file.stem)
-        except Exception:
-            pass
-
-    def _cleanup_old_backups(self, file_stem):
-        try:
-            pattern = f"{file_stem}_*.json"
-            backups = sorted(self.backup_dir.glob(pattern), key=lambda x: x.stat().st_mtime, reverse=True)
-
-            for backup in backups[10:]:
-                backup.unlink()
-        except Exception as e:
-            pass
-
-    def _safe_write_json(self, file_path, data):
-        file_path = Path(file_path)
-        temp_path = file_path.with_name(f"{file_path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
-
-        with self._json_write_lock:
-            try:
-                with open(temp_path, 'w', encoding='utf-8') as f:
-                    json.dump(data, f, indent=2, ensure_ascii=False)
-                    f.flush()
-                    try:
-                        os.fsync(f.fileno())
-                    except Exception:
-                        pass
-
-                os.replace(str(temp_path), str(file_path))
-                return True
-            except Exception:
-                try:
-                    if temp_path.exists():
-                        temp_path.unlink()
-                except Exception:
-                    pass
-                raise
-
-    @staticmethod
-    def _cookie_rotation_digest(payload: dict) -> str:
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-    def _sync_config_directory(self) -> None:
-        # The JSON files are fsynced before replacement. Flush directory metadata
-        # too where the platform supports it, especially around journal creation.
-        try:
-            fd = os.open(self.config_dir, os.O_RDONLY)
-        except OSError:
-            return
-        try:
-            os.fsync(fd)
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
-
-    def _validate_cookie_rotation_journal(self, journal: object) -> Tuple[dict, dict]:
-        if not isinstance(journal, dict) or journal.get("version") != 1:
-            raise ValueError("Invalid pending password change record.")
-        users = journal.get("users")
-        settings = journal.get("settings")
-        if not isinstance(users, dict) or not isinstance(settings, dict):
-            raise ValueError("Invalid pending password change payload.")
-        if journal.get("users_sha256") != self._cookie_rotation_digest(users):
-            raise ValueError("Pending users payload is damaged.")
-        if journal.get("settings_sha256") != self._cookie_rotation_digest(settings):
-            raise ValueError("Pending settings payload is damaged.")
-        meta = users.get(_COOKIE_ENC_META_KEY)
-        cfg = settings.get("cookie_encryption")
-        if not isinstance(meta, dict) or not isinstance(cfg, dict) or not meta.get("enabled") or not cfg.get("enabled"):
-            raise ValueError("Pending password change has no encryption metadata.")
-        for field in ("version", "kdf_salt", "kdf_iters", "verifier"):
-            if not meta.get(field) or meta.get(field) != cfg.get(field):
-                raise ValueError("Pending password change has mismatched encryption metadata.")
-        for uid, info in users.items():
-            if uid == _COOKIE_ENC_META_KEY or not isinstance(info, dict):
-                continue
-            cookie = str(info.get("cookie") or "")
-            if cookie and not cookie.startswith(_COOKIE_ENC_PREFIX_V2):
-                raise ValueError("Pending password change contains a plaintext cookie.")
-        discord = settings.get("discord_control")
-        if isinstance(discord, dict):
-            token = str(discord.get("token") or "")
-            if token and not self._is_discord_token_encrypted(token):
-                raise ValueError("Pending password change contains a plaintext Discord token.")
-            if _DISCORD_TOKEN_HIDDEN_SENTINEL in discord:
-                raise ValueError("Pending password change contains a hidden token marker.")
-        credentials = settings.get("credentials") or {}
-        if _CREDENTIAL_HIDDEN in credentials:
-            raise ValueError("Pending password change contains hidden credentials.")
-        for value in credentials.values():
-            if value and not str(value).startswith(_CREDENTIAL_ENC_PREFIX):
-                raise ValueError("Pending password change contains a plaintext credential.")
-        return users, settings
-
-    def _recover_pending_cookie_password_change(self) -> bool:
-        if not self.cookie_rotation_journal_file.exists():
-            return True
-        try:
-            with self._json_write_lock:
-                if not self.cookie_rotation_journal_file.exists():
-                    return True
-                # Until both files match the new key, no old in-memory key may be used.
-                self._set_cookie_entropy(None)
-                with open(self.cookie_rotation_journal_file, "r", encoding="utf-8") as f:
-                    journal = json.load(f)
-                users, settings = self._validate_cookie_rotation_journal(journal)
-                if not self._safe_write_json(self.users_file, users):
-                    raise OSError("Could not write users.json during password change recovery.")
-                if not self._safe_write_json(self.settings_file, settings):
-                    raise OSError("Could not write settings.json during password change recovery.")
-                self._sync_config_directory()
-                self.cookie_rotation_journal_file.unlink()
-                self._sync_config_directory()
-                self._users_file_cookie_meta = dict(users[_COOKIE_ENC_META_KEY])
-                self._users_file_has_encrypted_cookies = self._users_data_has_encrypted_cookies(users)
-                self._settings_raw_encrypted_discord_token = ""
-                self._users_cache_mtime = -1
-                self._settings_cache_mtime = -1
-                self._raw_cookie_cache = {}
-            return True
-        except Exception as e:
-            self._set_cookie_error(f"Cannot finish pending cookie password change: {e}")
-            return False
-
-    def _require_cookie_password_change_recovered(self) -> None:
-        if not getattr(self, "cookie_rotation_journal_file", None):
-            return
-        if not self._recover_pending_cookie_password_change():
-            raise RuntimeError(self.get_cookie_error())
-    # ADD this helper anywhere inside the class
-    def _deep_update(self, base: dict, updates: dict):
-        """Recursive dict.update so nested keys survive partial files."""
-        for k, v in updates.items():
-            if isinstance(v, dict) and isinstance(base.get(k), dict):
-                base[k] = self._deep_update(base[k], v)
-            else:
-                base[k] = v
-        return base
-
-    @classmethod
-    def _get_cookie_unlock_token(cls) -> int:
-        with cls._cookie_entropy_lock:
-            return cls._cookie_unlock_token
-
-    @classmethod
-    def _set_cookie_entropy(cls, entropy: Optional[bytes]) -> None:
-        with cls._cookie_entropy_lock:
-            cls._cookie_entropy = entropy
-            cls._cookie_unlock_token += 1
-
-    @classmethod
-    def _get_cookie_entropy(cls) -> Optional[bytes]:
-        with cls._cookie_entropy_lock:
-            return cls._cookie_entropy
-
-    @classmethod
-    def is_cookie_unlocked(cls) -> bool:
-        return cls._get_cookie_entropy() is not None
-
-    def _set_cookie_error(self, message: str) -> None:
-        self._cookie_last_error = str(message or "")
-
-    def get_cookie_error(self) -> str:
-        return str(self._cookie_last_error or "")
-
-    def cookie_encryption_available(self) -> bool:
-        return bool(_BCRYPT_AVAILABLE)
-
-    def _split_users_payload(self, payload: object) -> Tuple[dict, dict]:
-        meta: dict = {}
-        users: dict = {}
-        if isinstance(payload, dict):
-            users = dict(payload)
-            meta_val = users.pop(_COOKIE_ENC_META_KEY, None)
-            if isinstance(meta_val, dict):
-                meta = dict(meta_val)
-        return meta, users
-
-    def _merge_users_payload(self, users_data: dict, meta: Optional[dict]) -> dict:
-        payload = dict(users_data or {})
-        if isinstance(meta, dict) and meta:
-            payload[_COOKIE_ENC_META_KEY] = dict(meta)
-        return payload
-
-    def _prime_users_file_cookie_encryption_meta(self) -> None:
-        try:
-            self._users_file_cookie_meta = {}
-            self._users_file_has_encrypted_cookies = False
-            if not getattr(self, "users_file", None) or not self.users_file.exists():
-                return
-            with open(self.users_file, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            meta, users = self._split_users_payload(loaded)
-            self._users_file_cookie_meta = dict(meta) if isinstance(meta, dict) else {}
-            formatted = self._ensure_new_format(users if isinstance(users, dict) else {})
-            self._users_file_has_encrypted_cookies = self._users_data_has_encrypted_cookies(formatted)
-        except Exception:
-            self._users_file_cookie_meta = {}
-            self._users_file_has_encrypted_cookies = False
-
-    def _build_cookie_file_meta(self, cfg: Optional[dict] = None) -> dict:
-        src = cfg if isinstance(cfg, dict) else self._get_cookie_encryption_settings()
-        existing = self._users_file_cookie_meta if isinstance(self._users_file_cookie_meta, dict) else {}
-        meta: dict = {}
-        if bool(src.get("enabled", False)):
-            meta["enabled"] = True
-        try:
-            meta["version"] = int(src.get("version") or existing.get("version") or 2)
-        except Exception:
-            meta["version"] = int(existing.get("version") or 2)
-        salt = str(src.get("kdf_salt") or existing.get("kdf_salt") or "")
-        if salt:
-            meta["kdf_salt"] = salt
-        try:
-            iters_val = src.get("kdf_iters", existing.get("kdf_iters"))
-            if iters_val is not None and str(iters_val).strip() != "":
-                meta["kdf_iters"] = int(iters_val)
-        except Exception:
-            pass
-        verifier = str(src.get("verifier") or existing.get("verifier") or "")
-        if verifier:
-            meta["verifier"] = verifier
-        return meta
-
-    def _get_cookie_encryption_settings(self, settings: Optional[dict] = None) -> dict:
-        base = settings if isinstance(settings, dict) else (self.peek_settings() or {})
-        defaults = self.default_settings.get("cookie_encryption", {})
-        cfg = base.get("cookie_encryption", {})
-        out = dict(defaults) if isinstance(defaults, dict) else {}
-        if isinstance(cfg, dict):
-            out.update(cfg)
-
-        meta = self._users_file_cookie_meta if isinstance(self._users_file_cookie_meta, dict) else {}
-        if isinstance(meta, dict) and meta:
-            if meta.get("enabled") is True:
-                out["enabled"] = True
-            if meta.get("kdf_salt"):
-                out["kdf_salt"] = str(meta.get("kdf_salt") or "")
-            if meta.get("kdf_iters") is not None and str(meta.get("kdf_iters")).strip() != "":
-                try:
-                    out["kdf_iters"] = int(meta.get("kdf_iters"))
-                except Exception:
-                    pass
-            if meta.get("verifier"):
-                out["verifier"] = str(meta.get("verifier") or "")
-            if meta.get("version") is not None and str(meta.get("version")).strip() != "":
-                try:
-                    out["version"] = int(meta.get("version"))
-                except Exception:
-                    pass
-
-        if not bool(out.get("enabled", False)) and bool(getattr(self, "_users_file_has_encrypted_cookies", False)):
-            out["enabled"] = True
-        return out
-
-    def cookie_encryption_enabled(self) -> bool:
-        return bool(self._get_cookie_encryption_settings().get("enabled", False))
-
-    def cookie_encryption_prompted(self) -> bool:
-        cfg = self._get_cookie_encryption_settings()
-        if bool(cfg.get("enabled", False)):
-            return True
-        return bool(cfg.get("prompted", False))
-
-    def set_cookie_encryption_prompted(self, prompted: bool) -> bool:
-        settings = self.load_settings()
-        cfg = self._get_cookie_encryption_settings(settings)
-        cfg["prompted"] = bool(prompted)
-        settings["cookie_encryption"] = cfg
-        return bool(self.save_settings(settings))
-
-    def update_cookie_encryption_settings(self, **updates) -> bool:
-        settings = self.load_settings()
-        cfg = self._get_cookie_encryption_settings(settings)
-        cfg.update(updates)
-        settings["cookie_encryption"] = cfg
-        return bool(self.save_settings(settings))
-
-    def _derive_cookie_entropy(self, password: str, cfg: dict) -> Optional[bytes]:
-        if not password:
-            self._set_cookie_error("Password is required.")
-            return None
-        salt_b64 = str(cfg.get("kdf_salt") or "")
-        if not salt_b64:
-            self._set_cookie_error("Missing encryption salt.")
-            return None
-        try:
-            salt = base64.b64decode(salt_b64, validate=True)
-        except Exception:
-            self._set_cookie_error("Invalid encryption salt.")
-            return None
-        if len(salt) != _COOKIE_KDF_SALT_LEN:
-            self._set_cookie_error("Invalid encryption salt.")
-            return None
-        try:
-            iters = int(cfg.get("kdf_iters"))
-        except Exception:
-            self._set_cookie_error("Invalid key derivation settings.")
-            return None
-        if not _COOKIE_KDF_ITERS_MIN <= iters <= _COOKIE_KDF_ITERS_MAX:
-            self._set_cookie_error("Invalid key derivation settings.")
-            return None
-        try:
-            return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters, dklen=32)
-        except Exception as e:
-            self._set_cookie_error(f"Failed to derive key: {e}")
-            return None
-
-    def _encrypt_bytes_v2(
-        self,
-        data: bytes,
-        entropy: bytes,
-        *,
-        aad: bytes = _COOKIE_GCM_AAD,
-        label: str = "Cookie",
-    ) -> Optional[bytes]:
-        if not _BCRYPT_AVAILABLE:
-            self._set_cookie_error(f"{label} encryption is not available on this system.")
-            return None
-        try:
-            nonce = os.urandom(_COOKIE_GCM_NONCE_LEN)
-            ciphertext, tag = _cng_aes_gcm_encrypt(key=entropy, nonce=nonce, plaintext=data, aad=aad)
-            return nonce + tag + ciphertext
-        except Exception as e:
-            self._set_cookie_error(f"{label} encryption failed: {e}")
-            return None
-
-    def _decrypt_bytes_v2(
-        self,
-        data: bytes,
-        entropy: bytes,
-        *,
-        aad: bytes = _COOKIE_GCM_AAD,
-        label: str = "Cookie",
-    ) -> Optional[bytes]:
-        if not _BCRYPT_AVAILABLE:
-            self._set_cookie_error(f"{label} decryption is not available on this system.")
-            return None
-        blob = bytes(data or b"")
-        if len(blob) < (_COOKIE_GCM_NONCE_LEN + _COOKIE_GCM_TAG_LEN):
-            self._set_cookie_error(f"Invalid encrypted {label.lower()} data.")
-            return None
-        nonce = blob[:_COOKIE_GCM_NONCE_LEN]
-        tag = blob[_COOKIE_GCM_NONCE_LEN:_COOKIE_GCM_NONCE_LEN + _COOKIE_GCM_TAG_LEN]
-        ciphertext = blob[_COOKIE_GCM_NONCE_LEN + _COOKIE_GCM_TAG_LEN:]
-        try:
-            return _cng_aes_gcm_decrypt(key=entropy, nonce=nonce, ciphertext=ciphertext, tag=tag, aad=aad)
-        except Exception:
-            self._set_cookie_error(f"Incorrect password or corrupted encrypted {label.lower()} data.")
-            return None
-
-    def _make_cookie_verifier(self, entropy: bytes, cfg: dict) -> Optional[str]:
-        blob = self._encrypt_bytes_v2(_COOKIE_ENC_SENTINEL.encode("utf-8"), entropy)
-        if blob is None:
-            return None
-        return base64.b64encode(blob).decode("ascii")
-
-    def _verify_cookie_verifier(self, entropy: bytes, cfg: dict) -> bool:
-        verifier_b64 = str(cfg.get("verifier") or "")
-        if not verifier_b64:
-            self._set_cookie_error("Missing cookie verifier.")
-            return False
-        try:
-            blob = base64.b64decode(verifier_b64, validate=True)
-        except Exception:
-            self._set_cookie_error("Invalid cookie verifier.")
-            return False
-        plain = self._decrypt_bytes_v2(blob, entropy)
-        if plain is None:
-            return False
-        try:
-            return plain.decode("utf-8") == _COOKIE_ENC_SENTINEL
-        except Exception:
-            return False
-
-    def _is_cookie_encrypted(self, value: str) -> bool:
-        raw = str(value or "")
-        return raw.startswith(_COOKIE_ENC_PREFIX_V1) or raw.startswith(_COOKIE_ENC_PREFIX_V2)
-
-    def _encrypt_cookie_value(self, value: str, entropy: bytes) -> Optional[str]:
-        if not value:
-            return ""
-        if self._is_cookie_encrypted(value):
-            return value
-        blob = self._encrypt_bytes_v2(value.encode("utf-8"), entropy)
-        if blob is None:
-            return None
-        return _COOKIE_ENC_PREFIX_V2 + base64.b64encode(blob).decode("ascii")
-
-    def _decrypt_cookie_value(self, value: str, entropy: bytes) -> Optional[str]:
-        if not value:
-            return ""
-        raw = str(value or "")
-        if raw.startswith(_COOKIE_ENC_PREFIX_V2):
-            b64 = raw[len(_COOKIE_ENC_PREFIX_V2):]
-            try:
-                blob = base64.b64decode(b64, validate=True)
-            except Exception:
-                self._set_cookie_error("Invalid encrypted cookie data.")
-                return None
-            plain = self._decrypt_bytes_v2(blob, entropy)
-            if plain is None:
-                return None
-            try:
-                return plain.decode("utf-8")
-            except Exception:
-                return plain.decode("utf-8", errors="replace")
-
-        if raw.startswith(_COOKIE_ENC_PREFIX_V1):
-            self._set_cookie_error(
-                "Legacy cookie encryption is no longer supported. Use Cookie Encryption -> Reset (Clear Cookies)."
-            )
-            return None
-
-        return value
-
-    def _is_discord_token_encrypted(self, value: object) -> bool:
-        return str(value or "").startswith(_DISCORD_TOKEN_ENC_PREFIX)
-
-    def _encrypt_discord_token_value(self, value: str, entropy: bytes) -> Optional[str]:
-        token = str(value or "")
-        if not token:
-            return ""
-        if self._is_discord_token_encrypted(token):
-            return token
-        blob = self._encrypt_bytes_v2(
-            token.encode("utf-8"),
-            entropy,
-            aad=_DISCORD_TOKEN_GCM_AAD,
-            label="Discord token",
-        )
-        if blob is None:
-            return None
-        return _DISCORD_TOKEN_ENC_PREFIX + base64.b64encode(blob).decode("ascii")
-
-    def _decrypt_discord_token_value(self, value: str, entropy: bytes) -> Optional[str]:
-        token = str(value or "")
-        if not token:
-            return ""
-        if not token.startswith(_DISCORD_TOKEN_ENC_PREFIX):
-            return token
-        b64 = token[len(_DISCORD_TOKEN_ENC_PREFIX):]
-        try:
-            blob = base64.b64decode(b64, validate=True)
-        except Exception:
-            self._set_cookie_error("Invalid encrypted Discord token data.")
-            return None
-        plain = self._decrypt_bytes_v2(
-            blob,
-            entropy,
-            aad=_DISCORD_TOKEN_GCM_AAD,
-            label="Discord token",
-        )
-        if plain is None:
-            return None
-        try:
-            return plain.decode("utf-8")
-        except Exception:
-            return plain.decode("utf-8", errors="replace")
-
-    def _raw_encrypted_discord_token_from_disk(self) -> str:
-        try:
-            if not self.settings_file.exists():
-                return ""
-            with open(self.settings_file, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            if not isinstance(loaded, dict):
-                return ""
-            discord_cfg = loaded.get("discord_control")
-            if not isinstance(discord_cfg, dict):
-                return ""
-            token = str(discord_cfg.get("token") or "")
-            return token if self._is_discord_token_encrypted(token) else ""
-        except Exception:
-            return ""
-
-    def _apply_cookie_encryption_on_settings_load(self, settings_data: dict) -> dict:
-        data = copy.deepcopy(settings_data or {})
-        data = self._load_settings_credentials(data)
-        discord_cfg = data.get("discord_control")
-        if not isinstance(discord_cfg, dict):
-            return data
-        discord_cfg.pop(_DISCORD_TOKEN_HIDDEN_SENTINEL, None)
-
-        token = str(discord_cfg.get("token") or "")
-        if not self._is_discord_token_encrypted(token):
-            self._settings_raw_encrypted_discord_token = ""
-            if token and self._get_cookie_encryption_settings(data).get("enabled", False) and self._get_cookie_entropy() is None:
-                discord_cfg["token"] = ""
-                discord_cfg[_DISCORD_TOKEN_HIDDEN_SENTINEL] = True
-            return data
-
-        self._settings_raw_encrypted_discord_token = token
-        cfg = self._get_cookie_encryption_settings(data)
-        if not bool(cfg.get("enabled", False)):
-            discord_cfg["token"] = ""
-            discord_cfg[_DISCORD_TOKEN_HIDDEN_SENTINEL] = True
-            return data
-
-        entropy = self._get_cookie_entropy()
-        if entropy is None:
-            discord_cfg["token"] = ""
-            discord_cfg[_DISCORD_TOKEN_HIDDEN_SENTINEL] = True
-            return data
-
-        decrypted = self._decrypt_discord_token_value(token, entropy)
-        if decrypted is None:
-            discord_cfg["token"] = ""
-            discord_cfg[_DISCORD_TOKEN_HIDDEN_SENTINEL] = True
-        else:
-            discord_cfg["token"] = decrypted
-        return data
-
-    def _prepare_settings_for_save(self, settings_data: dict) -> Optional[dict]:
-        data = copy.deepcopy(settings_data or {})
-        data = self._save_settings_credentials(data)
-        if data is None:
-            return None
-        discord_cfg = data.get("discord_control")
-        if not isinstance(discord_cfg, dict):
-            return data
-
-        hidden_token = bool(discord_cfg.pop(_DISCORD_TOKEN_HIDDEN_SENTINEL, False))
-        token = str(discord_cfg.get("token") or "")
-        cfg = self._get_cookie_encryption_settings(data)
-        if not bool(cfg.get("enabled", False)):
-            return data
-
-        entropy = self._get_cookie_entropy()
-        if entropy is None:
-            raw_encrypted = (
-                str(getattr(self, "_settings_raw_encrypted_discord_token", "") or "")
-                or self._raw_encrypted_discord_token_from_disk()
-            )
-            if self._is_discord_token_encrypted(token):
-                discord_cfg["token"] = token
-                self._settings_raw_encrypted_discord_token = token
-                return data
-            if token:
-                self._set_cookie_error("Cookies are locked. Unlock to save the Discord bot token.")
-                return None
-            if hidden_token and not raw_encrypted:
-                self._set_cookie_error("Unlock to protect the Discord bot token before saving settings.")
-                return None
-            discord_cfg["token"] = raw_encrypted
-            return data
-
-        if not token:
-            raw_encrypted = (
-                str(getattr(self, "_settings_raw_encrypted_discord_token", "") or "")
-                or self._raw_encrypted_discord_token_from_disk()
-            )
-            if hidden_token and raw_encrypted:
-                discord_cfg["token"] = raw_encrypted
-                self._settings_raw_encrypted_discord_token = raw_encrypted
-                return data
-            if hidden_token:
-                self._set_cookie_error("Unlock to protect the Discord bot token before saving settings.")
-                return None
-            self._settings_raw_encrypted_discord_token = ""
-            return data
-        if self._is_discord_token_encrypted(token):
-            if self._decrypt_discord_token_value(token, entropy) is None:
-                return None
-            self._settings_raw_encrypted_discord_token = token
-            return data
-        encrypted = self._encrypt_discord_token_value(token, entropy)
-        if encrypted is None:
-            return None
-        discord_cfg["token"] = encrypted
-        self._settings_raw_encrypted_discord_token = encrypted
-        return data
-
-    def _encrypt_credential(self, name: str, value: str, entropy: bytes) -> Optional[str]:
-        if not value:
-            return ""
-        blob = self._encrypt_bytes_v2(
-            value.encode("utf-8"), entropy,
-            aad=("JARAM_CREDENTIAL_v1:" + name).encode("utf-8"), label="Credential",
-        )
-        return None if blob is None else _CREDENTIAL_ENC_PREFIX + base64.b64encode(blob).decode("ascii")
-
-    def _decrypt_credential(self, name: str, value: str, entropy: bytes) -> Optional[str]:
-        if not value.startswith(_CREDENTIAL_ENC_PREFIX):
-            return value
-        try:
-            blob = base64.b64decode(value[len(_CREDENTIAL_ENC_PREFIX):], validate=True)
-        except ValueError:
-            self._set_cookie_error("Invalid encrypted credential.")
-            return None
-        plain = self._decrypt_bytes_v2(
-            blob, entropy, aad=("JARAM_CREDENTIAL_v1:" + name).encode("utf-8"), label="Credential",
-        )
-        return None if plain is None else plain.decode("utf-8")
-
-    def _raw_credentials_from_disk(self) -> dict:
-        try:
-            loaded = json.loads(self.settings_file.read_text(encoding="utf-8"))
-            values = loaded.get("credentials")
-            return values if isinstance(values, dict) else {}
-        except (OSError, ValueError, AttributeError):
-            return {}
-
-    def _load_settings_credentials(self, data: dict) -> dict:
-        values = data.get("credentials")
-        if not isinstance(values, dict):
-            return data
-        values.pop(_CREDENTIAL_HIDDEN, None)
-        hidden = []
-        entropy = self._get_cookie_entropy()
-        enabled = bool(self._get_cookie_encryption_settings(data).get("enabled"))
-        for name, raw in list(values.items()):
-            value = str(raw or "")
-            encrypted = value.startswith(_CREDENTIAL_ENC_PREFIX)
-            if encrypted:
-                plain = self._decrypt_credential(name, value, entropy) if enabled and entropy is not None else None
-                values[name] = plain or ""
-                if plain is None:
-                    hidden.append(name)
-            elif value and enabled and entropy is None:
-                values[name] = ""
-                hidden.append(name)
-        if hidden:
-            values[_CREDENTIAL_HIDDEN] = hidden
-        return data
-
-    def _save_settings_credentials(self, data: dict) -> Optional[dict]:
-        values = data.get("credentials")
-        if not isinstance(values, dict):
-            return data
-        hidden = set(values.pop(_CREDENTIAL_HIDDEN, []) or [])
-        enabled = bool(self._get_cookie_encryption_settings(data).get("enabled"))
-        entropy = self._get_cookie_entropy()
-        raw_values = self._raw_credentials_from_disk() if hidden or (enabled and entropy is None) else {}
-        for name, raw in list(values.items()):
-            value = str(raw or "")
-            if name in hidden and not value:
-                value = str(raw_values.get(name) or "")
-                if not value.startswith(_CREDENTIAL_ENC_PREFIX):
-                    self._set_cookie_error("Unlock encryption before saving protected credentials.")
-                    return None
-            if not enabled:
-                if value.startswith(_CREDENTIAL_ENC_PREFIX):
-                    value = self._decrypt_credential(name, value, entropy) if entropy is not None else None
-                    if value is None:
-                        self._set_cookie_error("Unlock encryption before decrypting credentials.")
-                        return None
-                values[name] = value
-            elif value.startswith(_CREDENTIAL_ENC_PREFIX):
-                if entropy is not None and self._decrypt_credential(name, value, entropy) is None:
-                    return None
-                values[name] = value
-            elif value:
-                if entropy is None:
-                    self._set_cookie_error("Unlock encryption before saving credentials.")
-                    return None
-                encrypted = self._encrypt_credential(name, value, entropy)
-                if encrypted is None:
-                    return None
-                values[name] = encrypted
-            else:
-                values[name] = ""
-        return data
-
-    def _users_data_has_encrypted_cookies(self, users_data: dict) -> bool:
-        for info in (users_data or {}).values():
-            if not isinstance(info, dict):
-                continue
-            if self._is_cookie_encrypted(str(info.get("cookie") or "")):
-                return True
-        return False
-
-    def _encrypt_users_cookies(self, users_data: dict, entropy: bytes) -> Optional[dict]:
-        data = copy.deepcopy(users_data or {})
-        for uid, info in data.items():
-            if not isinstance(info, dict):
-                continue
-            cookie = str(info.get("cookie") or "")
-            if not cookie:
-                continue
-            if self._is_cookie_encrypted(cookie):
-                # An encrypted value from another store must never be silently
-                # copied into a store using this key.
-                if self._decrypt_cookie_value(cookie, entropy) is None:
-                    return None
-                continue
-            encrypted = self._encrypt_cookie_value(cookie, entropy)
-            if encrypted is None:
-                return None
-            info["cookie"] = encrypted
-        return data
-
-    def _decrypt_users_cookies(self, users_data: dict, entropy: bytes, *, blank_on_fail: bool) -> Optional[dict]:
-        data = copy.deepcopy(users_data or {})
-        for uid, info in data.items():
-            if not isinstance(info, dict):
-                continue
-            cookie = str(info.get("cookie") or "")
-            if not cookie:
-                continue
-            decrypted = self._decrypt_cookie_value(cookie, entropy)
-            if decrypted is None:
-                if blank_on_fail:
-                    info["cookie"] = ""
-                    continue
-                return None
-            info["cookie"] = decrypted
-        return data
-
-    def _load_users_raw_from_disk(self) -> dict:
-        self._require_cookie_password_change_recovered()
-        try:
-            if self.users_file.exists():
-                with open(self.users_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                meta, users = self._split_users_payload(loaded)
-                self._users_file_cookie_meta = dict(meta) if isinstance(meta, dict) else {}
-                formatted = self._ensure_new_format(users if isinstance(users, dict) else {})
-                self._users_file_has_encrypted_cookies = self._users_data_has_encrypted_cookies(formatted)
-                return formatted
-        except Exception:
-            pass
-        self._users_file_cookie_meta = {}
-        self._users_file_has_encrypted_cookies = False
-        return {}
-
-    def _extract_raw_cookie_map(self, users_data: dict) -> dict:
-        out: dict = {}
-        for uid, info in (users_data or {}).items():
-            if not isinstance(info, dict):
-                continue
-            out[str(uid)] = str(info.get("cookie") or "")
-        return out
-
-    def _update_raw_cookie_cache(self, users_data: dict) -> None:
-        try:
-            self._raw_cookie_cache = self._extract_raw_cookie_map(users_data)
-        except Exception:
-            self._raw_cookie_cache = {}
-
-    def _apply_cookie_encryption_on_load(self, users_data: dict) -> dict:
-        data = copy.deepcopy(users_data or {})
-        self._update_raw_cookie_cache(data)
-        cfg = self._get_cookie_encryption_settings()
-        if not cfg.get("enabled", False):
-            return data
-        entropy = self._get_cookie_entropy()
-        for uid, info in data.items():
-            if not isinstance(info, dict):
-                continue
-            cookie = str(info.get("cookie") or "")
-            if not cookie:
-                continue
-            if entropy is None:
-                info["cookie"] = ""
-                continue
-            if self._is_cookie_encrypted(cookie):
-                decrypted = self._decrypt_cookie_value(cookie, entropy)
-                info["cookie"] = decrypted if decrypted is not None else ""
-        return data
-
-    def _write_users_backup_from_data(self, data: dict) -> None:
-        try:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_name = f"{self.users_file.stem}_{timestamp}.json"
-            backup_path = self.backup_dir / backup_name
-            payload = data
-            if self.cookie_encryption_enabled():
-                meta = self._build_cookie_file_meta()
-                payload = self._merge_users_payload(data, meta)
-            self._safe_write_json(backup_path, payload)
-            self._cleanup_old_backups(self.users_file.stem)
-        except Exception:
-            pass
-
-    def _iter_users_backup_files(self) -> List[Path]:
-        try:
-            pattern = f"{self.users_file.stem}_*.json"
-            return sorted(self.backup_dir.glob(pattern), key=lambda p: p.stat().st_mtime)
-        except Exception:
-            return []
-
-    def _iter_settings_backup_files(self) -> List[Path]:
-        try:
-            pattern = f"{self.settings_file.stem}_*.json"
-            return sorted(self.backup_dir.glob(pattern), key=lambda p: p.stat().st_mtime)
-        except Exception:
-            return []
-
-    def encrypt_existing_users_backups(self, entropy: Optional[bytes] = None) -> Optional[Tuple[int, int, int]]:
-        """
-        Encrypt plaintext cookie values inside existing users_*.json backups in the backups folder.
-
-        Returns (scanned_files, updated_files, failed_files) on success, or None on hard failure.
-        """
-        self._set_cookie_error("")
-        if entropy is None:
-            entropy = self._get_cookie_entropy()
-        if entropy is None:
-            self._set_cookie_error("Cookies are locked. Unlock first.")
-            return None
-
-        scanned = 0
-        updated = 0
-        failed = 0
-
-        for backup_path in self._iter_users_backup_files():
-            scanned += 1
-            try:
-                with open(backup_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-            except Exception:
-                failed += 1
-                continue
-            if not isinstance(loaded, dict):
-                continue
-
-            file_meta, users = self._split_users_payload(loaded)
-            data = self._ensure_new_format(users if isinstance(users, dict) else {})
-
-            sample_encrypted = None
-            for info in (data or {}).values():
-                if not isinstance(info, dict):
-                    continue
-                cookie = str(info.get("cookie") or "")
-                if cookie and self._is_cookie_encrypted(cookie):
-                    sample_encrypted = cookie
-                    break
-
-            # Avoid mixing keys: if the backup already contains encrypted cookies,
-            # only modify it if those cookies are decryptable with the current key.
-            if sample_encrypted is not None and self._decrypt_cookie_value(sample_encrypted, entropy) is None:
-                failed += 1
-                continue
-
-            modified = False
-            file_failed = False
-            for uid, info in (data or {}).items():
-                if not isinstance(info, dict):
-                    continue
-                cookie = str(info.get("cookie") or "")
-                if not cookie or self._is_cookie_encrypted(cookie):
-                    continue
-                encrypted = self._encrypt_cookie_value(cookie, entropy)
-                if encrypted is None:
-                    file_failed = True
-                    break
-                info["cookie"] = encrypted
-                modified = True
-
-            if file_failed:
-                failed += 1
-                continue
-
-            needs_meta = False
-            if modified:
-                needs_meta = True
-            elif sample_encrypted is not None:
-                if not (isinstance(file_meta, dict) and file_meta.get("kdf_salt") and file_meta.get("verifier")):
-                    needs_meta = True
-
-            if not modified and not needs_meta:
-                continue
-            try:
-                payload = data
-                if modified or needs_meta:
-                    meta = self._build_cookie_file_meta()
-                    payload = self._merge_users_payload(data, meta)
-                self._safe_write_json(backup_path, payload)
-                updated += 1
-            except Exception as e:
-                self._set_cookie_error(f"Failed to write backup {backup_path.name}: {e}")
-                failed += 1
-
-        return scanned, updated, failed
-
-    def _convert_settings_backups(self, entropy, *, decrypt=False):
-        self._set_cookie_error("")
-        entropy = entropy if entropy is not None else self._get_cookie_entropy()
-        if entropy is None:
-            self._set_cookie_error("Cookies are locked. Unlock first.")
-            return None
-        scanned = updated = skipped = failed = 0
-        for backup_path in self._iter_settings_backup_files():
-            scanned += 1
-            try:
-                loaded = json.loads(backup_path.read_text(encoding="utf-8"))
-                if not isinstance(loaded, dict):
-                    continue
-                slots = []
-                discord_cfg = loaded.get("discord_control")
-                if isinstance(discord_cfg, dict):
-                    slots.append((discord_cfg, "token", _DISCORD_TOKEN_ENC_PREFIX,
-                                  self._decrypt_discord_token_value if decrypt else self._encrypt_discord_token_value))
-                credentials = loaded.get("credentials") or {}
-                for name in credentials:
-                    if name != _CREDENTIAL_HIDDEN:
-                        convert = self._decrypt_credential if decrypt else self._encrypt_credential
-                        slots.append((credentials, name, _CREDENTIAL_ENC_PREFIX,
-                                      lambda value, key, name=name, convert=convert: convert(name, value, key)))
-                changed = False
-                for container, name, prefix, convert in slots:
-                    value = str(container.get(name) or "")
-                    if not value or value.startswith(prefix) != decrypt:
-                        continue
-                    converted = convert(value, entropy)
-                    if converted is None:
-                        if decrypt:
-                            skipped += 1
-                        else:
-                            failed += 1
-                        continue
-                    container[name] = converted
-                    changed = True
-                if changed:
-                    self._safe_write_json(backup_path, loaded)
-                    updated += 1
-            except Exception:
-                failed += 1
-        return (scanned, updated, skipped, failed) if decrypt else (scanned, updated, failed)
-
-    def encrypt_existing_settings_backups(self, entropy=None):
-        return self._convert_settings_backups(entropy)
-
-    def decrypt_existing_settings_backups(self, entropy=None):
-        return self._convert_settings_backups(entropy, decrypt=True)
-
-    def decrypt_existing_users_backups(self, entropy: Optional[bytes] = None) -> Optional[Tuple[int, int, int, int]]:
-        """
-        Decrypt encrypted cookie values inside existing users_*.json backups in the backups folder.
-
-        Returns (scanned_files, updated_files, skipped_files, failed_files) on success, or None on hard failure.
-        """
-        self._set_cookie_error("")
-        if entropy is None:
-            entropy = self._get_cookie_entropy()
-        if entropy is None:
-            self._set_cookie_error("Cookies are locked. Unlock first.")
-            return None
-
-        scanned = 0
-        updated = 0
-        skipped = 0
-        failed = 0
-
-        for backup_path in self._iter_users_backup_files():
-            scanned += 1
-            try:
-                with open(backup_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-            except Exception:
-                failed += 1
-                continue
-            if not isinstance(loaded, dict):
-                continue
-
-            file_meta, users = self._split_users_payload(loaded)
-            data = self._ensure_new_format(users if isinstance(users, dict) else {})
-            meta_present = bool(file_meta)
-            modified = False
-            file_skipped = False
-            for uid, info in (data or {}).items():
-                if not isinstance(info, dict):
-                    continue
-                cookie = str(info.get("cookie") or "")
-                if not cookie or not self._is_cookie_encrypted(cookie):
-                    continue
-                decrypted = self._decrypt_cookie_value(cookie, entropy)
-                if decrypted is None:
-                    file_skipped = True
-                    break
-                info["cookie"] = decrypted
-                modified = True
-
-            if file_skipped:
-                skipped += 1
-                continue
-            if not modified and not meta_present:
-                continue
-            try:
-                self._safe_write_json(backup_path, data)
-                updated += 1
-            except Exception as e:
-                self._set_cookie_error(f"Failed to write backup {backup_path.name}: {e}")
-                failed += 1
-
-        return scanned, updated, skipped, failed
-
-    def _create_users_backup(self) -> None:
-        if not self.users_file.exists():
-            return
-        cfg = self._get_cookie_encryption_settings()
-        if not cfg.get("enabled", False):
-            self._create_backup(self.users_file)
-            return
-        raw = self._load_users_raw_from_disk()
-        if not raw:
-            self._create_backup(self.users_file)
-            return
-        raw = self._ensure_new_format(raw)
-        has_plaintext = any(
-            isinstance(info, dict)
-            and bool(cookie := str(info.get("cookie") or ""))
-            and not self._is_cookie_encrypted(cookie)
-            for info in raw.values()
-        )
-        entropy = self._get_cookie_entropy()
-        if not has_plaintext:
-            self._create_backup(self.users_file)
-            return
-        # A mixed file must be fully encrypted before it becomes a backup.
-        if entropy is None:
-            self._set_cookie_error("Cannot back up plaintext cookies while locked.")
-            return
-        encrypted = self._encrypt_users_cookies(raw, entropy)
-        if encrypted is None:
-            return
-        self._write_users_backup_from_data(encrypted)
-
-    def unlock_cookie_encryption(self, password: str) -> bool:
-        self._set_cookie_error("")
-        if not self._recover_pending_cookie_password_change():
-            return False
-        if not self.cookie_encryption_enabled():
-            self._set_cookie_error("Cookie encryption is not enabled.")
-            return False
-        cfg = self._get_cookie_encryption_settings()
-        version = 2
-        try:
-            version = int(cfg.get("version") or 2)
-        except Exception:
-            version = 2
-        if version < 2:
-            self._set_cookie_error(
-                "Legacy cookie encryption is no longer supported. Use Cookie Encryption -> Reset (Clear Cookies)."
-            )
-            return False
-        if not _BCRYPT_AVAILABLE:
-            self._set_cookie_error("Cookie encryption is not available on this system.")
-            return False
-        entropy = self._derive_cookie_entropy(password, cfg)
-        if entropy is None:
-            return False
-        if not self._verify_cookie_verifier(entropy, cfg):
-            if not self.get_cookie_error():
-                self._set_cookie_error("Incorrect password.")
-            return False
-        self._set_cookie_entropy(entropy)
-        try:
-            current_meta = self._users_file_cookie_meta if isinstance(self._users_file_cookie_meta, dict) else {}
-            if not (current_meta.get("kdf_salt") and current_meta.get("verifier")) and self.users_file.exists():
-                with open(self.users_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    _, users_payload = self._split_users_payload(loaded)
-                    new_meta = self._build_cookie_file_meta(cfg)
-                    self._users_file_cookie_meta = new_meta
-                    self._users_file_has_encrypted_cookies = True
-                    payload = self._merge_users_payload(users_payload if isinstance(users_payload, dict) else {}, new_meta)
-                    self._safe_write_json(self.users_file, payload)
-        except Exception:
-            pass
-        return True
-
-    def lock_cookie_encryption(self) -> None:
-        self._set_cookie_entropy(None)
-
-    def enable_cookie_encryption(self, password: str) -> bool:
-        self._set_cookie_error("")
-        if not _BCRYPT_AVAILABLE:
-            self._set_cookie_error("Cookie encryption is not available on this system.")
-            return False
-        if self.cookie_encryption_enabled():
-            self._set_cookie_error("Cookie encryption is already enabled.")
-            return False
-        salt = os.urandom(_COOKIE_KDF_SALT_LEN)
-        cfg = self._get_cookie_encryption_settings()
-        cfg.update({
-            "enabled": True,
-            "prompted": True,
-            "kdf_salt": base64.b64encode(salt).decode("ascii"),
-            "kdf_iters": _COOKIE_KDF_ITERS_DEFAULT,
-            "version": 2,
-        })
-        entropy = self._derive_cookie_entropy(password, cfg)
-        if entropy is None:
-            return False
-        verifier = self._make_cookie_verifier(entropy, cfg)
-        if verifier is None:
-            return False
-        cfg["verifier"] = verifier
-
-        settings = self.load_settings()
-        raw = self._load_users_raw_from_disk()
-        raw = self._ensure_new_format(raw)
-        encrypted = self._encrypt_users_cookies(raw, entropy)
-        if encrypted is None:
-            return False
-        meta = self._build_cookie_file_meta(cfg)
-        old_meta = dict(self._users_file_cookie_meta)
-        users_file_existed = self.users_file.exists()
-        old_payload = None
-        if users_file_existed:
-            try:
-                with open(self.users_file, "r", encoding="utf-8") as f:
-                    old_payload = json.load(f)
-            except Exception as e:
-                self._set_cookie_error(f"Failed to read users.json before enabling encryption: {e}")
-                return False
-        try:
-            payload = self._merge_users_payload(encrypted, meta)
-            self._safe_write_json(self.users_file, payload)
-        except Exception as e:
-            self._set_cookie_error(f"Failed to write users.json: {e}")
-            return False
-        self._users_file_cookie_meta = meta
-        self._users_file_has_encrypted_cookies = self._users_data_has_encrypted_cookies(encrypted)
-        if raw:
-            self._write_users_backup_from_data(encrypted)
-        old_entropy = self._get_cookie_entropy()
-        self._set_cookie_entropy(entropy)
-        settings["cookie_encryption"] = cfg
-        if not self.save_settings(settings):
-            try:
-                if users_file_existed:
-                    self._safe_write_json(self.users_file, old_payload)
-                else:
-                    self.users_file.unlink()
-                self._users_file_cookie_meta = old_meta
-                self._users_file_has_encrypted_cookies = self._users_data_has_encrypted_cookies(raw)
-            except Exception as e:
-                self._set_cookie_error(f"Failed to restore users.json after settings save failed: {e}")
-                self._set_cookie_entropy(old_entropy)
-                return False
-            self._set_cookie_entropy(old_entropy)
-            self._settings_raw_encrypted_discord_token = self._raw_encrypted_discord_token_from_disk()
-            self._users_cache_mtime = -1
-            self._settings_cache_mtime = -1
-            self._set_cookie_error("Failed to save encryption settings.")
-            return False
-        try:
-            with self._cache_lock:
-                self._update_raw_cookie_cache(encrypted)
-                self._users_cache = self._apply_cookie_encryption_on_load(copy.deepcopy(encrypted))
-                self._users_cache_mtime = self._file_mtime(self.users_file)
-                self._users_cache_unlock_token = self._get_cookie_unlock_token()
-                self._invalidate_users_signatures_locked()
-        except Exception:
-            pass
-        return True
-
-    def disable_cookie_encryption(self) -> bool:
-        self._set_cookie_error("")
-        if not self.cookie_encryption_enabled():
-            self._set_cookie_error("Cookie encryption is not enabled.")
-            return False
-        entropy = self._get_cookie_entropy()
-        if entropy is None:
-            self._set_cookie_error("Cookies are locked. Unlock first.")
-            return False
-        raw = self._load_users_raw_from_disk()
-        raw = self._ensure_new_format(raw)
-        decrypted = self._decrypt_users_cookies(raw, entropy, blank_on_fail=False)
-        if decrypted is None:
-            return False
-        if raw:
-            self._create_users_backup()
-
-        try:
-            self._users_file_cookie_meta = {}
-            self._users_file_has_encrypted_cookies = False
-            self._safe_write_json(self.users_file, decrypted)
-        except Exception as e:
-            self._set_cookie_error(f"Failed to write users.json: {e}")
-            return False
-        settings = self.load_settings()
-        cfg = self._get_cookie_encryption_settings(settings)
-        cfg.update({
-            "enabled": False,
-            "kdf_salt": "",
-            "kdf_iters": _COOKIE_KDF_ITERS_DEFAULT,
-            "verifier": "",
-            "version": 2,
-            "prompted": True,
-        })
-        settings["cookie_encryption"] = cfg
-        if not self.save_settings(settings):
-            self._set_cookie_error("Failed to save encryption settings.")
-            return False
-
-        self._set_cookie_entropy(None)
-        try:
-            with self._cache_lock:
-                self._update_raw_cookie_cache(decrypted)
-                self._users_cache = dict(decrypted or {})
-                self._users_cache_mtime = self._file_mtime(self.users_file)
-                self._users_cache_unlock_token = self._get_cookie_unlock_token()
-                self._invalidate_users_signatures_locked()
-        except Exception:
-            pass
-        return True
-
-    def reset_cookie_encryption(self) -> bool:
-        """
-        Emergency recovery: disables cookie encryption without the password.
-
-        Because the cookies can't be decrypted without the password, any encrypted
-        cookie values are cleared.
-        """
-        self._set_cookie_error("")
-        if not self.cookie_encryption_enabled():
-            self._set_cookie_error("Cookie encryption is not enabled.")
-            return False
-
-        raw = self._load_users_raw_from_disk()
-        raw = self._ensure_new_format(raw)
-        cleaned = copy.deepcopy(raw or {})
-        for uid, info in (cleaned or {}).items():
-            if not isinstance(info, dict):
-                continue
-            cookie = str(info.get("cookie") or "")
-            if self._is_cookie_encrypted(cookie):
-                info["cookie"] = ""
-
-        try:
-            # Preserve the on-disk encrypted file for potential later recovery.
-            self._create_backup(self.users_file)
-        except Exception:
-            pass
-
-        try:
-            self._users_file_cookie_meta = {}
-            self._users_file_has_encrypted_cookies = False
-            self._safe_write_json(self.users_file, cleaned)
-        except Exception as e:
-            self._set_cookie_error(f"Failed to write users.json: {e}")
-            return False
-
-        settings = self.load_settings()
-        credentials = settings.get("credentials") or {}
-        hidden = set(credentials.pop(_CREDENTIAL_HIDDEN, []) or [])
-        for name, value in list(credentials.items()):
-            if name in hidden or str(value or "").startswith(_CREDENTIAL_ENC_PREFIX):
-                credentials[name] = ""
-        cfg = self._get_cookie_encryption_settings(settings)
-        cfg.update({
-            "enabled": False,
-            "kdf_salt": "",
-            "kdf_iters": _COOKIE_KDF_ITERS_DEFAULT,
-            "verifier": "",
-            "version": 2,
-            "prompted": True,
-        })
-        settings["cookie_encryption"] = cfg
-        if not self.save_settings(settings):
-            self._set_cookie_error("Failed to save encryption settings.")
-            return False
-
-        self._set_cookie_entropy(None)
-        try:
-            with self._cache_lock:
-                self._update_raw_cookie_cache(cleaned)
-                self._users_cache = dict(cleaned or {})
-                self._users_cache_mtime = self._file_mtime(self.users_file)
-                self._users_cache_unlock_token = self._get_cookie_unlock_token()
-                self._invalidate_users_signatures_locked()
-        except Exception:
-            pass
-        return True
-
-    def change_cookie_encryption_password(self, new_password: str) -> bool:
-        self._set_cookie_error("")
-        if not self._recover_pending_cookie_password_change():
-            return False
-        if not self.cookie_encryption_enabled():
-            self._set_cookie_error("Cookie encryption is not enabled.")
-            return False
-        entropy = self._get_cookie_entropy()
-        if entropy is None:
-            self._set_cookie_error("Cookies are locked. Unlock first.")
-            return False
-        raw = self._load_users_raw_from_disk()
-        raw = self._ensure_new_format(raw)
-        decrypted = self._decrypt_users_cookies(raw, entropy, blank_on_fail=False)
-        if decrypted is None:
-            return False
-        # Read the token before changing the key or file metadata.
-        settings = self.load_settings()
-        discord_cfg = settings.get("discord_control")
-        if isinstance(discord_cfg, dict):
-            if discord_cfg.get(_DISCORD_TOKEN_HIDDEN_SENTINEL):
-                self._set_cookie_error("Cannot change the password while the Discord token cannot be decrypted.")
-                return False
-            if self._is_discord_token_encrypted(discord_cfg.get("token")):
-                self._set_cookie_error("Cannot change the password while the Discord token is still encrypted.")
-                return False
-
-        credentials = settings.get("credentials") or {}
-        if credentials.get(_CREDENTIAL_HIDDEN):
-            self._set_cookie_error("Cannot change the password while credentials cannot be decrypted.")
-            return False
-        salt = os.urandom(_COOKIE_KDF_SALT_LEN)
-        cfg = self._get_cookie_encryption_settings()
-        try:
-            if int(cfg.get("version") or 2) < 2:
-                self._set_cookie_error(
-                    "Legacy cookie encryption is no longer supported. Use Cookie Encryption -> Reset (Clear Cookies)."
-                )
-                return False
-        except Exception:
-            pass
-        if not _BCRYPT_AVAILABLE:
-            self._set_cookie_error("Cookie encryption is not available on this system.")
-            return False
-        cfg.update({
-            "enabled": True,
-            "kdf_salt": base64.b64encode(salt).decode("ascii"),
-            "kdf_iters": _COOKIE_KDF_ITERS_DEFAULT,
-            "version": 2,
-        })
-        new_entropy = self._derive_cookie_entropy(new_password, cfg)
-        if new_entropy is None:
-            return False
-        verifier = self._make_cookie_verifier(new_entropy, cfg)
-        if verifier is None:
-            return False
-        cfg["verifier"] = verifier
-
-        encrypted = self._encrypt_users_cookies(decrypted, new_entropy)
-        if encrypted is None:
-            return False
-        meta = self._build_cookie_file_meta(cfg)
-        users_payload = self._merge_users_payload(encrypted, meta)
-        cfg["prompted"] = True
-        settings["cookie_encryption"] = cfg
-        if isinstance(discord_cfg, dict):
-            token = str(discord_cfg.get("token") or "")
-            new_token = self._encrypt_discord_token_value(token, new_entropy)
-            if new_token is None:
-                return False
-            discord_cfg["token"] = new_token
-            discord_cfg.pop(_DISCORD_TOKEN_HIDDEN_SENTINEL, None)
-        for name, value in list(credentials.items()):
-            encrypted_key = self._encrypt_credential(name, str(value or ""), new_entropy)
-            if encrypted_key is None:
-                return False
-            credentials[name] = encrypted_key
-        journal = {
-            "version": 1,
-            "users": users_payload,
-            "settings": settings,
-            "users_sha256": self._cookie_rotation_digest(users_payload),
-            "settings_sha256": self._cookie_rotation_digest(settings),
-        }
-        try:
-            self._validate_cookie_rotation_journal(journal)
-        except ValueError as e:
-            self._set_cookie_error(str(e))
-            return False
-
-        if raw:
-            self._create_users_backup()
-        self._create_settings_backup(settings)
-        try:
-            if not self._safe_write_json(self.cookie_rotation_journal_file, journal):
-                raise OSError("Could not write pending password change record.")
-            with open(self.cookie_rotation_journal_file, "r+b") as f:
-                os.fsync(f.fileno())
-            self._sync_config_directory()
-        except Exception as e:
-            try:
-                if self.cookie_rotation_journal_file.exists():
-                    self.cookie_rotation_journal_file.unlink()
-                    self._sync_config_directory()
-            except Exception as cleanup_error:
-                self._set_cookie_error(
-                    f"Failed to stage cookie password change; pending record could not be removed: {cleanup_error}"
-                )
-                return False
-            self._set_cookie_error(f"Failed to stage cookie password change: {e}")
-            return False
-        if not self._recover_pending_cookie_password_change():
-            return False
-        self._set_cookie_entropy(new_entropy)
-        try:
-            with self._cache_lock:
-                self._update_raw_cookie_cache(encrypted)
-                self._users_cache = self._apply_cookie_encryption_on_load(copy.deepcopy(encrypted))
-                self._users_cache_mtime = self._file_mtime(self.users_file)
-                self._users_cache_unlock_token = self._get_cookie_unlock_token()
-                self._invalidate_users_signatures_locked()
-        except Exception:
-            pass
-        return True
-
-    def _file_mtime(self, file_path: Path) -> float:
-        try:
-            return float(file_path.stat().st_mtime)
-        except Exception:
-            return 0.0
-
-    def _file_size(self, file_path: Path) -> int:
-        try:
-            return int(file_path.stat().st_size)
-        except Exception:
-            return 0
-
-    def get_users_mtime(self) -> float:
-        return self._file_mtime(self.users_file)
-
-    def _invalidate_users_signatures_locked(self) -> None:
-        """Invalidate derived indexes after a meaningful users cache replacement."""
-        self._users_cache_generation += 1
-
-    def get_users_runtime_signature(self) -> bytes:
-        """Return a stable signature for manager-relevant account settings.
-
-        ``last_launch`` is intentionally excluded. It is operational history, not
-        manager configuration, and can change once per launch without requiring a
-        500-account hot reload.
-        """
-        self.peek_users()
-        with self._cache_lock:
-            generation = self._users_cache_generation
-            if self._users_runtime_signature_generation == generation:
-                return self._users_runtime_signature
-            digest = hashlib.sha256()
-            users = self._users_cache if isinstance(self._users_cache, dict) else {}
-            for uid in sorted(users, key=lambda value: str(value)):
-                info = users.get(uid)
-                if isinstance(info, dict):
-                    relevant = {key: value for key, value in info.items() if key != "last_launch"}
-                else:
-                    relevant = info
-                digest.update(str(uid).encode("utf-8", "surrogatepass"))
-                digest.update(b"\0")
-                digest.update(
-                    json.dumps(
-                        relevant,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                        ensure_ascii=False,
-                        default=str,
-                    ).encode("utf-8", "surrogatepass")
-                )
-                digest.update(b"\0")
-            self._users_runtime_signature = digest.digest()
-            self._users_runtime_signature_generation = generation
-            return self._users_runtime_signature
-
-    def get_users_catalog_signature(self) -> tuple:
-        """Return the lightweight identity/name signature used by account pickers."""
-        self.peek_users()
-        with self._cache_lock:
-            generation = self._users_cache_generation
-            if self._users_catalog_signature_generation == generation:
-                return self._users_catalog_signature
-            users = self._users_cache if isinstance(self._users_cache, dict) else {}
-            signature = tuple(
-                sorted(
-                    (
-                        str(uid),
-                        str(info.get("username") or "") if isinstance(info, dict) else "",
-                    )
-                    for uid, info in users.items()
-                )
-            )
-            self._users_catalog_signature = signature
-            self._users_catalog_signature_generation = generation
-            return signature
-
-    def get_settings_mtime(self) -> float:
-        return self._file_mtime(self.settings_file)
-
-    def _load_users_uncached(self) -> dict:
-        try:
-            raw = self._load_users_raw_from_disk()
-            if raw:
-                return self._apply_cookie_encryption_on_load(raw)
-            return self._migrate_old_config()
-        except Exception:
-            return {}
-
-    def peek_users(self) -> dict:
-        """
-        Fast path: return the cached users.json mapping (read-only by convention).
-        Use load_users() if you intend to mutate the returned dict.
-        """
-        try:
-            self._require_cookie_password_change_recovered()
-            mtime = self._file_mtime(self.users_file)
-            size = self._file_size(self.users_file)
-            unlock_token = self._get_cookie_unlock_token()
-            with self._cache_lock:
-                if (
-                    mtime == self._users_cache_mtime
-                    and isinstance(self._users_cache, dict)
-                    and self._users_cache_unlock_token == unlock_token
-                    and (bool(self._users_cache) or size <= 2)
-                ):
-                    return self._users_cache
-
-            data = self._load_users_uncached()
-            # migrations may create users.json; re-sample mtime after load
-            mtime2 = self._file_mtime(self.users_file)
-            size2 = self._file_size(self.users_file)
-            with self._cache_lock:
-                if (
-                    not data
-                    and size2 > 2
-                    and isinstance(self._users_cache, dict)
-                    and bool(self._users_cache)
-                ):
-                    self._users_cache_mtime = mtime2
-                    self._users_cache_unlock_token = unlock_token
-                    return self._users_cache
-                self._users_cache_mtime = mtime2
-                self._users_cache = data if isinstance(data, dict) else {}
-                self._users_cache_unlock_token = unlock_token
-                self._invalidate_users_signatures_locked()
-            return self._users_cache
-        except Exception:
-            return {}
-
-    def load_users(self):
-        # Keep legacy semantics: callers may freely mutate the returned object.
-        return copy.deepcopy(self.peek_users())
-
-    def save_users(self, users_data):
-        try:
-            self._require_cookie_password_change_recovered()
-            self._set_cookie_error("")
-            formatted_data = self._ensure_new_format(users_data)
-            cfg = self._get_cookie_encryption_settings()
-            if cfg.get("enabled", False):
-                entropy = self._get_cookie_entropy()
-                if entropy is None:
-                    raw_map = self._raw_cookie_cache or self._extract_raw_cookie_map(self._load_users_raw_from_disk())
-                    if any(cookie and not self._is_cookie_encrypted(cookie) for cookie in raw_map.values()):
-                        self._set_cookie_error("Unlock to protect plaintext cookies before saving users.")
-                        return False
-                    for uid, info in (formatted_data or {}).items():
-                        if not isinstance(info, dict):
-                            continue
-                        new_cookie = str(info.get("cookie") or "")
-                        raw_cookie = raw_map.get(str(uid))
-                        if new_cookie and (raw_cookie is None or new_cookie != raw_cookie):
-                            self._set_cookie_error("Cookies are locked. Unlock to update cookies.")
-                            return False
-                    for uid, info in (formatted_data or {}).items():
-                        if not isinstance(info, dict):
-                            continue
-                        raw_cookie = raw_map.get(str(uid))
-                        if raw_cookie is not None:
-                            info["cookie"] = raw_cookie
-                else:
-                    encrypted = self._encrypt_users_cookies(formatted_data, entropy)
-                    if encrypted is None:
-                        return False
-                    formatted_data = encrypted
-
-            self._create_users_backup()
-            payload = formatted_data
-            if cfg.get("enabled", False):
-                meta = self._build_cookie_file_meta(cfg)
-                self._users_file_cookie_meta = meta
-                payload = self._merge_users_payload(formatted_data, meta)
-            else:
-                self._users_file_cookie_meta = {}
-            self._users_file_has_encrypted_cookies = self._users_data_has_encrypted_cookies(formatted_data)
-            self._safe_write_json(self.users_file, payload)
-            try:
-                with self._cache_lock:
-                    self._update_raw_cookie_cache(formatted_data)
-                    self._users_cache = self._apply_cookie_encryption_on_load(copy.deepcopy(formatted_data))
-                    self._users_cache_mtime = self._file_mtime(self.users_file)
-                    self._users_cache_unlock_token = self._get_cookie_unlock_token()
-                    self._invalidate_users_signatures_locked()
-            except Exception:
-                pass
-            return True
-        except Exception as e:
-            return False
-
-    def mark_user_launched(self, user_id: str, launched_at: Optional[float] = None) -> bool:
-        uid = str(user_id or "").strip()
-        if not uid:
-            return False
-        try:
-            ts = float(time.time() if launched_at is None else launched_at)
-        except Exception:
-            ts = float(time.time())
-        if ts <= 0:
-            ts = float(time.time())
-
-        try:
-            self._set_cookie_error("")
-            with self._json_write_lock:
-                users_data = self._load_users_raw_from_disk()
-                if not isinstance(users_data, dict):
-                    return False
-                info = users_data.get(uid)
-                if not isinstance(info, dict):
-                    return False
-                info["last_launch"] = ts
-                users_data[uid] = info
-
-                meta = self._users_file_cookie_meta if isinstance(self._users_file_cookie_meta, dict) else {}
-                payload = self._merge_users_payload(users_data, meta)
-                if not self._safe_write_json(self.users_file, payload):
-                    return False
-
-                try:
-                    with self._cache_lock:
-                        raw_cookie = info.get("cookie")
-                        if raw_cookie is not None:
-                            self._raw_cookie_cache[uid] = str(raw_cookie)
-                        cached_info = self._users_cache.get(uid) if isinstance(self._users_cache, dict) else None
-                        if isinstance(cached_info, dict):
-                            # This is the only field changed by this write. Preserve
-                            # decrypted cookies and all cached signatures/indexes.
-                            cached_info["last_launch"] = ts
-                        else:
-                            self._users_cache = self._apply_cookie_encryption_on_load(copy.deepcopy(users_data))
-                            self._invalidate_users_signatures_locked()
-                        self._users_cache_mtime = self._file_mtime(self.users_file)
-                        self._users_cache_unlock_token = self._get_cookie_unlock_token()
-                except Exception:
-                    pass
-                return True
-        except Exception:
-            return False
-
-    def _load_settings_uncached(self) -> dict:
-        self._require_cookie_password_change_recovered()
-        try:
-            if self.settings_file.exists():
-                with open(self.settings_file, 'r', encoding='utf-8') as f:
-                    loaded = json.load(f)
-
-                loaded_has_alerts = isinstance(loaded.get("alerts"), dict)
-                settings = copy.deepcopy(self.default_settings)
-                if isinstance(loaded, dict):
-                    misc = loaded.get("misc")
-                    misc_dict = misc if isinstance(misc, dict) else {}
-                    if "skip_webhook_unknown_context" not in misc_dict:
-                        ocr = loaded.get("ocr")
-                        if isinstance(ocr, dict) and "skip_webhook_unknown_context" in ocr:
-                            loaded = dict(loaded)
-                            misc_dict = dict(misc_dict)
-                            misc_dict["skip_webhook_unknown_context"] = bool(
-                                ocr.get("skip_webhook_unknown_context", False)
-                            )
-                            loaded["misc"] = misc_dict
-                    if MISC_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY not in misc_dict:
-                        legacy_bes = loaded.get("bes")
-                        if (
-                            isinstance(legacy_bes, dict)
-                            and LEGACY_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY in legacy_bes
-                        ):
-                            loaded = dict(loaded)
-                            misc_dict = dict(misc_dict)
-                            misc_dict[MISC_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY] = bool(
-                                legacy_bes.get(
-                                    LEGACY_BES_WAIT_FOR_USERNAME_IN_LOGS_KEY,
-                                    True,
-                                )
-                            )
-                            loaded["misc"] = misc_dict
-                    migrate_event_holds(loaded)
-                    settings = self._deep_update(settings, loaded)
-                    try:
-                        alerts = settings.get("alerts", {}) or {}
-                        if not isinstance(alerts, dict):
-                            alerts = {}
-
-                        if "blackout_ping" not in alerts and "ping_message" in alerts:
-                            alerts["blackout_ping"] = str(alerts.get("ping_message") or "")
-
-                        # Migration: older configs stored these under timeout_monitor or timeouts.
-                        if not loaded_has_alerts:
-                            tm_cfg = settings.get("timeout_monitor", {}) or {}
-                            if not isinstance(tm_cfg, dict):
-                                tm_cfg = {}
-                            t_cfg = settings.get("timeouts", {}) or {}
-                            if not isinstance(t_cfg, dict):
-                                t_cfg = {}
-
-                            if not str(alerts.get("webhook_url") or "").strip():
-                                legacy_url = str(
-                                    tm_cfg.get("webhook_url") or t_cfg.get("webhook_url") or ""
-                                ).strip()
-                                if legacy_url:
-                                    alerts["webhook_url"] = legacy_url
-
-                            if not str(alerts.get("blackout_ping") or "").strip():
-                                legacy_ping = str(
-                                    tm_cfg.get("ping_message") or t_cfg.get("ping_message") or ""
-                                )
-                                if legacy_ping:
-                                    alerts["blackout_ping"] = legacy_ping
-
-                        try:
-                            interval_h = int(alerts.get("hourly_users_report_interval_hours", 1) or 1)
-                        except Exception:
-                            interval_h = 1
-                        alerts["hourly_users_report_interval_hours"] = max(1, min(168, interval_h))
-                        alerts["hourly_users_report_enabled"] = bool(
-                            alerts.get("hourly_users_report_enabled", False)
-                        )
-
-                        settings["alerts"] = alerts
-                    except Exception:
-                        pass
-                return self._apply_cookie_encryption_on_settings_load(settings)
-            return self._apply_cookie_encryption_on_settings_load(copy.deepcopy(self.default_settings))
-        except Exception:
-            return self._apply_cookie_encryption_on_settings_load(copy.deepcopy(self.default_settings))
-
-    def peek_settings(self) -> dict:
-        """
-        Fast path: return cached settings.json (read-only by convention).
-        Use load_settings() if you intend to mutate the returned dict.
-        """
-        try:
-            self._require_cookie_password_change_recovered()
-            mtime = self._file_mtime(self.settings_file)
-            unlock_token = self._get_cookie_unlock_token()
-            with self._cache_lock:
-                if (
-                    mtime == self._settings_cache_mtime
-                    and isinstance(self._settings_cache, dict)
-                    and self._settings_cache_unlock_token == unlock_token
-                ):
-                    return self._settings_cache
-
-            data = self._load_settings_uncached()
-            mtime2 = self._file_mtime(self.settings_file)
-            with self._cache_lock:
-                self._settings_cache_mtime = mtime2
-                self._settings_cache = data if isinstance(data, dict) else {}
-                self._settings_cache_unlock_token = unlock_token
-            return self._settings_cache
-        except Exception:
-            return copy.deepcopy(self.default_settings)
-
-    def load_settings(self):
-        # Keep legacy semantics: callers may freely mutate the returned object.
-        return copy.deepcopy(self.peek_settings())
-
-    def save_settings(self, settings_data):
-        try:
-            self._require_cookie_password_change_recovered()
-            self._set_cookie_error("")
-
-            # Most feature tabs use debounced saves.  Several live-apply paths
-            # can legitimately request a save even when their values did not
-            # change (for example while widgets are initialized).  Avoid a full
-            # backup, JSON serialization and fsync for those no-op requests.
-            try:
-                current = self.peek_settings()
-                if isinstance(settings_data, dict) and settings_data == current:
-                    return True
-            except Exception:
-                pass
-
-            prepared = self._prepare_settings_for_save(settings_data)
-            if prepared is None:
-                return False
-
-            self._create_settings_backup(prepared)
-
-            self._safe_write_json(self.settings_file, prepared)
-            try:
-                cached = self._apply_cookie_encryption_on_settings_load(prepared)
-                with self._cache_lock:
-                    self._settings_cache = dict(cached or {})
-                    self._settings_cache_mtime = self._file_mtime(self.settings_file)
-                    self._settings_cache_unlock_token = self._get_cookie_unlock_token()
-            except Exception:
-                pass
-            return True
-        except Exception as e:
-            return False
-
-    def load_manager_pause_state(self) -> Optional[dict]:
-        try:
-            if not self.manager_pause_state_file.exists():
-                return None
-            with open(self.manager_pause_state_file, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-            return loaded if isinstance(loaded, dict) else None
-        except Exception:
-            return None
-
-    def save_manager_pause_state(self, pause_state: Optional[dict]) -> bool:
-        try:
-            if not isinstance(pause_state, dict) or not pause_state:
-                return False
-            self._safe_write_json(self.manager_pause_state_file, pause_state)
-            return True
-        except Exception:
-            return False
-
-    def clear_manager_pause_state(self) -> bool:
-        try:
-            if self.manager_pause_state_file.exists():
-                self.manager_pause_state_file.unlink()
-            return True
-        except Exception:
-            return False
-
-    def _migrate_old_config(self):
-        old_config_path = Path("config.json")
-        if old_config_path.exists():
-            try:
-                with open(old_config_path, 'r', encoding='utf-8') as f:
-                    old_data = json.load(f)
-
-                new_data = self._convert_to_new_format(old_data)
-
-                if self.save_users(new_data):
-                    return new_data
-            except Exception as e:
-                pass
-
-        return {}
-
-    def _convert_to_new_format(self, old_data):
-        new_data = {}
-        for user_id, cookie in old_data.items():
-            if isinstance(cookie, str):
-
-                new_data[user_id] = {
-                    "username": f"User_{user_id}",  
-                    "cookie": cookie,
-                    "private_server_link": "",
-                    "place": "",
-                    "last_launch": 0.0,
-                    "bad": False,
-                    "cap": False,
-                    "alternate_launch": False,
-                    "skip_reconnect_on_log_disconnect": False,
-                    "discord_user_ids": [],
-                }
-            else:
-
-                new_data[user_id] = cookie
-        return new_data
-
-    def _ensure_new_format(self, users_data):
-        if not users_data:
-            return {}
-
-        def _is_alternate_launch(user_info: dict) -> bool:
-            if not isinstance(user_info, dict):
-                return False
-            mode = str(user_info.get("launch_mode", "") or "").strip().lower()
-            if mode == "alternate":
-                return True
-            return bool(user_info.get("alternate_launch", user_info.get("alternate", False)))
-
-        def _skip_reconnect_on_log_disconnect(user_info: dict) -> bool:
-            if not isinstance(user_info, dict):
-                return False
-            return bool(
-                user_info.get(
-                    "skip_reconnect_on_log_disconnect",
-                    user_info.get("dont_reconnect_on_log_disconnect", False),
-                )
-            )
-
-        def _uid_sort_key(uid: str):
-            uid_s = str(uid)
-            if uid_s.isdigit():
-                try:
-                    return (0, int(uid_s))
-                except Exception:
-                    return (0, uid_s)
-            return (1, uid_s)
-
-        new_data = {}
-        for user_id, user_info in users_data.items():
-            if isinstance(user_info, str):
-
-                new_data[user_id] = {
-                    "username": f"User_{user_id}",
-                    "cookie": user_info,
-                    "private_server_link": "",
-                    "place": "",
-                    "server_type": "private",
-                    "last_launch": 0.0,
-                    "bad": False,
-                    "cap": False,
-                    "disabled": False,
-                    "description": "",
-                    "alternate_launch": False,
-                    "launch_priority": DEFAULT_LAUNCH_PRIORITY,
-                    "skip_reconnect_on_log_disconnect": False,
-                    "discord_user_ids": [],
-                }
-            elif isinstance(user_info, dict):
-                private_link = user_info.get("private_server_link", "")
-                place = user_info.get("place", "") or user_info.get("place_id", "")
-                server_type = str(user_info.get("server_type", "") or "").strip().lower()
-                if server_type not in ("private", "public"):
-                    if str(private_link).strip():
-                        server_type = "private"
-                    elif str(place).strip():
-                        server_type = "public"
-                    else:
-                        server_type = "private"
-                new_data[user_id] = {
-                    "username": user_info.get("username", f"User_{user_id}"),
-                    "cookie": user_info.get("cookie", ""),
-                    "private_server_link": private_link,
-                    "place": place,
-                    "server_type": server_type,
-                    "last_launch": _coerce_activity_timestamp(user_info.get("last_launch", user_info.get("last_launched", 0.0))),
-                    "bad":  user_info.get("bad", False),
-                    "cap":  user_info.get("cap", False),
-                    "disabled": user_info.get("disabled", False),
-                    "description": str(user_info.get("description", "") or ""),
-                    "alternate_launch": _is_alternate_launch(user_info),
-                    "launch_priority": coerce_launch_priority(user_info.get("launch_priority", DEFAULT_LAUNCH_PRIORITY)),
-                    "skip_reconnect_on_log_disconnect": _skip_reconnect_on_log_disconnect(user_info),
-                    "discord_user_ids": normalize_discord_ids(user_info.get("discord_user_ids")),
-                }
-            else:
-
-                new_data[user_id] = {
-                    "username": f"User_{user_id}",
-                    "cookie": "",
-                    "private_server_link": "",
-                    "place": "",
-                    "server_type": "private",
-                    "last_launch": 0.0,
-                    "bad":  False,
-                    "cap": False,
-                    "disabled": False,
-                    "description": "",
-                    "alternate_launch": False,
-                    "launch_priority": DEFAULT_LAUNCH_PRIORITY,
-                    "skip_reconnect_on_log_disconnect": False,
-                    "discord_user_ids": [],
-                }
-
-        # Enforce: at most one account may have alternate launch enabled.
-        try:
-            alternates = [
-                str(uid) for uid, info in new_data.items()
-                if isinstance(info, dict) and bool(info.get("alternate_launch", False))
-            ]
-            if len(alternates) > 1:
-                keep_uid = sorted(alternates, key=_uid_sort_key)[0]
-                for uid in alternates:
-                    if uid == keep_uid:
-                        continue
-                    try:
-                        new_data[uid]["alternate_launch"] = False
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-
-        return new_data
-
-    def auto_bad_marking_enabled(self) -> bool:
-        try:
-            settings = self.peek_settings()
-            misc = settings.get("misc", {}) or {}
-            if isinstance(misc, dict):
-                return not bool(misc.get("disable_manager_bad_marking", False))
-        except Exception:
-            pass
-        return True
-
-    def mark_bad_cookie(self, user_id: str, state: bool) -> None:
-        if state and not self.auto_bad_marking_enabled():
-            return
-        users = self.load_users()
-        if user_id in users and users[user_id].get("bad", False) != state:
-            username = ""
-            try:
-                info = users.get(user_id)
-                if isinstance(info, dict):
-                    username = str(info.get("username") or "")
-            except Exception:
-                username = ""
-            users[user_id]["bad"] = state
-            if self.save_users(users) and state:
-                self._send_bad_alert_webhook(user_id, username)
-
-    def _resolve_alert_webhook_url(self, settings: dict) -> str:
-        webhook_url = ""
-        try:
-            alerts = settings.get("alerts", {}) or {}
-            if isinstance(alerts, dict):
-                webhook_url = str(alerts.get("webhook_url") or "").strip()
-            if not webhook_url:
-                tm = settings.get("timeout_monitor", {}) or {}
-                if isinstance(tm, dict):
-                    webhook_url = str(tm.get("webhook_url") or "").strip()
-        except Exception:
-            webhook_url = ""
-        return webhook_url
-
-    def _dispatch_alert_message(self, webhook_url: str, message: str) -> bool:
-        webhook_url = str(webhook_url or "").strip()
-        msg = str(message or "").strip()
-        if not webhook_url or not msg:
-            return False
-
-        def _post():
-            try:
-                requests.post(webhook_url, json={"content": msg}, timeout=8)
-            except Exception:
-                pass
-
-        try:
-            threading.Thread(target=_post, daemon=True).start()
-        except Exception:
-            _post()
-        return True
-
-    def _linked_discord_ping_text_for_user(self, user_id: str) -> str:
-        uid = str(user_id or "").strip()
-        if not uid:
-            return ""
-        try:
-            users = self.load_users()
-            info = users.get(uid) if isinstance(users, dict) else None
-            if not isinstance(info, dict):
-                return ""
-            discord_ids = normalize_discord_ids(info.get("discord_user_ids"))
-        except Exception:
-            discord_ids = []
-        return " ".join(f"<@{discord_id}>" for discord_id in discord_ids if discord_id)
-
-    def _build_user_alert_message(self, template: str, user_id: str, username: str = "") -> str:
-        uid = str(user_id)
-        uname = str(username or "").strip() or uid
-        discord_ping = self._linked_discord_ping_text_for_user(uid)
-        return (
-            str(template or "")
-            .replace("{username}", uname)
-            .replace("{uid}", uid)
-            .replace("{user_id}", uid)
-            .replace("{discord_ping}", discord_ping)
-            .replace("{discord_user_ping}", discord_ping)
-            .replace("{discord_mention}", discord_ping)
-            .strip()
-        )
-
-    def _send_cap_alert_webhook(self, user_id: str, username: str = "") -> None:
-        """
-        Fire-and-forget Discord webhook alert when a user is marked CAP.
-        Uses settings.json -> alerts.{webhook_url, cap_message}.
-        """
-        try:
-            settings = self.peek_settings() or {}
-        except Exception:
-            settings = {}
-
-        template = ""
-        try:
-            alerts = settings.get("alerts", {}) or {}
-            if isinstance(alerts, dict):
-                template = str(alerts.get("cap_message") or "").strip()
-        except Exception:
-            return
-
-        if not template:
-            return
-
-        webhook_url = self._resolve_alert_webhook_url(settings)
-        msg = self._build_user_alert_message(template, str(user_id), username)
-        self._dispatch_alert_message(webhook_url, msg)
-
-    def _send_bad_alert_webhook(self, user_id: str, username: str = "") -> None:
-        """
-        Fire-and-forget Discord webhook alert when a user is marked BAD.
-        Uses settings.json -> alerts.{webhook_url, bad_message}.
-        """
-        try:
-            settings = self.peek_settings() or {}
-        except Exception:
-            settings = {}
-
-        template = ""
-        try:
-            alerts = settings.get("alerts", {}) or {}
-            if isinstance(alerts, dict):
-                template = str(alerts.get("bad_message") or "").strip()
-        except Exception:
-            return
-
-        if not template:
-            return
-
-        webhook_url = self._resolve_alert_webhook_url(settings)
-        msg = self._build_user_alert_message(template, str(user_id), username)
-        self._dispatch_alert_message(webhook_url, msg)
-
-    def send_hourly_users_report_webhook(self, total_users: int, active_users: int) -> bool:
-        try:
-            settings = self.peek_settings() or {}
-        except Exception:
-            settings = {}
-        webhook_url = self._resolve_alert_webhook_url(settings)
-        msg = f"User report: Total Users = {int(total_users)}, Active Users = {int(active_users)}."
-        return self._dispatch_alert_message(webhook_url, msg)
-
-    def mark_cap_flag(self, user_id: str, state: bool) -> None:
-        users = self.load_users()
-        if user_id in users and users[user_id].get("cap", False) != state:
-            username = ""
-            try:
-                info = users.get(user_id)
-                if isinstance(info, dict):
-                    username = str(info.get("username") or "")
-            except Exception:
-                username = ""
-            users[user_id]["cap"] = state
-            if self.save_users(users) and state:
-                self._send_cap_alert_webhook(user_id, username)
-
-    def clear_all_bad_flags(self):
-        users = self.load_users()
-        for info in users.values():
-            info["bad"] = False
-            info["cap"] = False
-        self.save_users(users)
-
-    def get_users_for_manager(self):
-        users = self.peek_users()
-        manager_format = {}
-        for user_id, user_info in users.items():
-            if isinstance(user_info, dict):
-
-                manager_format[user_id] = dict(user_info)
-            else:
-
-                manager_format[user_id] = {
-                    "username": f"User_{user_id}",
-                    "cookie": user_info,
-                    "private_server_link": "",
-                    "place": "",
-                    "bad": False,
-                    "cap": False,
-                    "disabled": False,
-                    "alternate_launch": False,
-                    "skip_reconnect_on_log_disconnect": False,
-                    "discord_user_ids": [],
-                }
-        return manager_format
-
-    def get_config_info(self):
-        return {
-            "config_dir": str(self.config_dir),
-            "users_file": str(self.users_file),
-            "settings_file": str(self.settings_file),
-            "backup_dir": str(self.backup_dir)
-        }
-        
-    def mark_user_bad_cookie(self, user_id):
-        users = self.load_users()
-        if user_id in users:
-            users[user_id]["bad_cookie"] = True
-            self.save_users(users)
-
-    def clear_all_bad_cookies(self):
-        users = self.load_users()
-        for user in users.values():
-            user["bad_cookie"] = False
-        self.save_users(users)
 
 
 class ModernStyle:
@@ -3856,6 +824,663 @@ class ModernStyle:
         """
 
 
+class _AccountCheckListItem(QListWidgetItem):
+    """QCheckBox-compatible adapter backed by QListWidget's item model."""
+
+    _SEARCH_ROLE = int(Qt.ItemDataRole.UserRole) + 1
+
+    def __init__(self, text: str, uid: str, search_text: str):
+        super().__init__(str(text))
+        self.setData(Qt.ItemDataRole.UserRole, str(uid))
+        self.setData(self._SEARCH_ROLE, str(search_text))
+        self.setFlags(self.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        self.setCheckState(Qt.CheckState.Unchecked)
+
+    def isChecked(self) -> bool:
+        return self.checkState() == Qt.CheckState.Checked
+
+    def setChecked(self, checked: bool) -> None:
+        self.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+
+    def setVisible(self, visible: bool) -> None:
+        self.setHidden(not bool(visible))
+
+    def property(self, name: str):
+        if name == "user_id":
+            return self.data(Qt.ItemDataRole.UserRole)
+        if name == "search_text":
+            return self.data(self._SEARCH_ROLE)
+        return None
+
+
+class _AutoItemSpinBox(QSpinBox):
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        try:
+            opt = QStyleOptionSpinBox()
+            self.initStyleOption(opt)
+
+            up_rect = self.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox,
+                opt,
+                QStyle.SubControl.SC_SpinBoxUp,
+                self,
+            )
+            down_rect = self.style().subControlRect(
+                QStyle.ComplexControl.CC_SpinBox,
+                opt,
+                QStyle.SubControl.SC_SpinBoxDown,
+                self,
+            )
+
+            enabled = self.isEnabled()
+            try:
+                step_enabled = self.stepEnabled()
+            except Exception:
+                step_enabled = QAbstractSpinBox.StepEnabledFlag.StepUpEnabled | QAbstractSpinBox.StepEnabledFlag.StepDownEnabled
+
+            up_enabled = enabled and bool(step_enabled & QAbstractSpinBox.StepEnabledFlag.StepUpEnabled)
+            down_enabled = enabled and bool(step_enabled & QAbstractSpinBox.StepEnabledFlag.StepDownEnabled)
+
+            def _draw_triangle(rect: QRect, direction: str):
+                r = rect.adjusted(7, 5, -7, -5)
+                if r.width() <= 1 or r.height() <= 1:
+                    r = rect.adjusted(4, 4, -4, -4)
+                if r.width() <= 1 or r.height() <= 1:
+                    return
+
+                cx = float(r.center().x())
+                top = float(r.top())
+                bottom = float(r.bottom())
+                left = float(r.left())
+                right = float(r.right())
+
+                path = QPainterPath()
+                if direction == "up":
+                    path.moveTo(cx, top)
+                    path.lineTo(right, bottom)
+                    path.lineTo(left, bottom)
+                else:
+                    path.moveTo(left, top)
+                    path.lineTo(right, top)
+                    path.lineTo(cx, bottom)
+                path.closeSubpath()
+                painter.drawPath(path)
+
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+
+            painter.setBrush(QColor(ModernStyle.TEXT_PRIMARY if up_enabled else ModernStyle.TEXT_SECONDARY))
+            _draw_triangle(up_rect, "up")
+
+            painter.setBrush(QColor(ModernStyle.TEXT_PRIMARY if down_enabled else ModernStyle.TEXT_SECONDARY))
+            _draw_triangle(down_rect, "down")
+
+            painter.end()
+        except Exception:
+            return None
+
+
+class BorderRing(QWidget):
+    """Transparent widget that draws a circular ring and ignores mouse events."""
+    def __init__(self, diameter: int, border_px: int, colour: str, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(diameter, diameter)
+
+        # NEW — tell Qt to honour the stylesheet even with a transparent bg
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self.setStyleSheet(
+            f"border:{border_px}px solid {colour};"
+            f"border-radius:{diameter//2}px;"
+            "background:transparent;"
+        )
+
+
+class RoundMovieLabel(QLabel):
+    def __init__(self, diameter: int, border_px: int, border_color: str, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(diameter, diameter)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setStyleSheet(
+            f"border:{border_px}px solid {border_color};"
+            f"border-radius:{diameter//2}px;"
+            f"background-color:{ModernStyle.SURFACE};"
+        )
+
+        # ── build a mask that ends halfway through the ring ──────────────
+        half = diameter / 2
+        r    = half - border_px / 1          # 60 − 1.5 = 58.5  (includes border)
+        path = QPainterPath()
+        path.addEllipse(QPointF(half, half), r, r)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+        # inner square you can show safely (used for movie scaling)
+        self._inner_side = int(round(r * 2))   # 117 px
+
+
+def pil_to_pixmap(img: Image.Image) -> QPixmap:
+    """Convert a PIL Image to a detached QPixmap."""
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    data = img.tobytes("raw", "RGB")
+    qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888)
+    return QPixmap.fromImage(qimg.copy())
+
+
+class _ZoomableScreenshotLabel(QLabel):
+    """Image label that changes display size without losing source coordinates."""
+    zoom_requested = Signal(int, QPoint)
+    MIN_ZOOM_PERCENT = 10
+    MAX_ZOOM_PERCENT = 500
+
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(parent)
+        self._source_pixmap = QPixmap(pixmap)
+        self._zoom_percent = 100
+        self.setPixmap(self._source_pixmap)
+        self.setScaledContents(True)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._apply_zoom_size()
+
+    def _apply_zoom_size(self) -> None:
+        width = max(1, round(self._source_pixmap.width() * self._zoom_percent / 100.0))
+        height = max(1, round(self._source_pixmap.height() * self._zoom_percent / 100.0))
+        self.setFixedSize(width, height)
+
+    def set_zoom_percent(self, percent: int) -> None:
+        percent = max(self.MIN_ZOOM_PERCENT, min(self.MAX_ZOOM_PERCENT, int(percent)))
+        if percent == self._zoom_percent:
+            return
+        self._zoom_percent = percent
+        self._apply_zoom_size()
+
+    def zoom_percent(self) -> int:
+        return self._zoom_percent
+
+    def source_size(self) -> QSize:
+        return self._source_pixmap.size()
+
+    def _source_point(self, position: QPointF) -> Tuple[float, float, int, int]:
+        """Map a position on the scaled label to normalized and source pixels."""
+        display_w = max(1, self.width())
+        display_h = max(1, self.height())
+        source_w = max(1, self._source_pixmap.width())
+        source_h = max(1, self._source_pixmap.height())
+
+        display_x = max(0.0, min(float(display_w) - 0.000001, float(position.x())))
+        display_y = max(0.0, min(float(display_h) - 0.000001, float(position.y())))
+        xf = display_x / float(display_w)
+        yf = display_y / float(display_h)
+        source_x = max(0, min(source_w - 1, int(xf * source_w)))
+        source_y = max(0, min(source_h - 1, int(yf * source_h)))
+        return xf, yf, source_x, source_y
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = int(event.angleDelta().y())
+            if delta:
+                self.zoom_requested.emit(
+                    1 if delta > 0 else -1,
+                    event.globalPosition().toPoint(),
+                )
+                event.accept()
+                return
+        super().wheelEvent(event)
+
+
+class _PointPickLabel(_ZoomableScreenshotLabel):
+    """Zoomable screenshot label that emits a source-image point."""
+    point_selected = Signal(tuple)
+
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(pixmap, parent)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self.point_selected.emit(self._source_point(event.position()))
+
+
+class _ScreenshotScrollArea(QScrollArea):
+    """Scroll area that also supports Ctrl+wheel zoom over image margins."""
+    zoom_requested = Signal(int, QPoint)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = int(event.angleDelta().y())
+            if delta:
+                self.zoom_requested.emit(
+                    1 if delta > 0 else -1,
+                    event.globalPosition().toPoint(),
+                )
+                event.accept()
+                return
+        super().wheelEvent(event)
+
+
+class _ScreenshotSelectorDialog(QDialog):
+    """Common zoom controls and scrolling for screenshot selectors."""
+    ZOOM_STEP = 25
+
+    def __init__(
+        self,
+        pixmap: QPixmap,
+        title: str,
+        hint: str,
+        label_type,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self._pending_zoom_anchor: Optional[QPoint] = None
+
+        layout = QVBoxLayout(self)
+        hint_label = QLabel(hint)
+        hint_label.setWordWrap(True)
+        hint_label.setStyleSheet(f"color:{ModernStyle.TEXT_SECONDARY};")
+        layout.addWidget(hint_label)
+
+        zoom_row = QHBoxLayout()
+        zoom_row.setSpacing(6)
+        zoom_title = QLabel("Zoom:")
+        zoom_row.addWidget(zoom_title)
+
+        self._zoom_out_button = QPushButton("-")
+        self._zoom_out_button.setToolTip("Zoom out")
+        self._zoom_out_button.setFixedWidth(34)
+        zoom_row.addWidget(self._zoom_out_button)
+
+        self._zoom_slider = QSlider(Qt.Orientation.Horizontal)
+        self._zoom_slider.setRange(
+            _ZoomableScreenshotLabel.MIN_ZOOM_PERCENT,
+            _ZoomableScreenshotLabel.MAX_ZOOM_PERCENT,
+        )
+        self._zoom_slider.setSingleStep(5)
+        self._zoom_slider.setPageStep(self.ZOOM_STEP)
+        self._zoom_slider.setValue(100)
+        self._zoom_slider.setToolTip("Zoom the screenshot from 10% to 500%")
+        zoom_row.addWidget(self._zoom_slider, 1)
+
+        self._zoom_value_label = QLabel("100%")
+        self._zoom_value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._zoom_value_label.setMinimumWidth(48)
+        zoom_row.addWidget(self._zoom_value_label)
+
+        self._zoom_in_button = QPushButton("+")
+        self._zoom_in_button.setToolTip("Zoom in")
+        self._zoom_in_button.setFixedWidth(34)
+        zoom_row.addWidget(self._zoom_in_button)
+
+        self._zoom_reset_button = QPushButton("100%")
+        self._zoom_reset_button.setToolTip("Reset to actual size")
+        zoom_row.addWidget(self._zoom_reset_button)
+
+        self._zoom_fit_button = QPushButton("Fit")
+        self._zoom_fit_button.setToolTip("Fit the whole screenshot in the window")
+        zoom_row.addWidget(self._zoom_fit_button)
+        layout.addLayout(zoom_row)
+
+        zoom_help = QLabel("Ctrl+mouse wheel zooms toward the cursor. Use the scroll bars to pan while zoomed in.")
+        zoom_help.setStyleSheet(f"color:{ModernStyle.TEXT_SECONDARY};")
+        layout.addWidget(zoom_help)
+
+        self._label = label_type(pixmap, self)
+        self._label.zoom_requested.connect(self._zoom_by_steps)
+
+        self._scroll = _ScreenshotScrollArea()
+        self._scroll.zoom_requested.connect(self._zoom_by_steps)
+        self._scroll.setWidgetResizable(False)
+        self._scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._scroll.setWidget(self._label)
+        layout.addWidget(self._scroll, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self._zoom_slider.valueChanged.connect(self._apply_zoom)
+        self._zoom_out_button.clicked.connect(lambda: self._zoom_by_steps(-1))
+        self._zoom_in_button.clicked.connect(lambda: self._zoom_by_steps(1))
+        self._zoom_reset_button.clicked.connect(lambda: self._zoom_slider.setValue(100))
+        self._zoom_fit_button.clicked.connect(self._fit_screenshot)
+
+        try:
+            self.resize(
+                min(max(pixmap.width() + 40, 520), 980),
+                min(max(pixmap.height() + 180, 420), 760),
+            )
+        except Exception:
+            pass
+
+    def _zoom_by_steps(self, steps: int, anchor_global: Optional[QPoint] = None) -> None:
+        direction = 1 if int(steps) > 0 else -1
+        current = int(self._zoom_slider.value())
+        target = max(
+            self._zoom_slider.minimum(),
+            min(self._zoom_slider.maximum(), current + (direction * self.ZOOM_STEP)),
+        )
+        if target == current:
+            self._pending_zoom_anchor = None
+            return
+        self._pending_zoom_anchor = QPoint(anchor_global) if anchor_global is not None else None
+        self._zoom_slider.setValue(target)
+
+    def _apply_zoom(self, percent: int) -> None:
+        old_width = max(1, self._label.width())
+        old_height = max(1, self._label.height())
+        viewport = self._scroll.viewport()
+        h_bar = self._scroll.horizontalScrollBar()
+        v_bar = self._scroll.verticalScrollBar()
+        anchor_global = self._pending_zoom_anchor
+        self._pending_zoom_anchor = None
+
+        anchor_viewport: Optional[QPoint] = None
+        if anchor_global is not None:
+            anchor_label = self._label.mapFromGlobal(anchor_global)
+            anchor_viewport = viewport.mapFromGlobal(anchor_global)
+            anchor_x = max(0.0, min(1.0, anchor_label.x() / float(old_width)))
+            anchor_y = max(0.0, min(1.0, anchor_label.y() / float(old_height)))
+        else:
+            anchor_x = (
+                (h_bar.value() + (viewport.width() / 2.0)) / float(old_width)
+                if old_width > viewport.width()
+                else 0.5
+            )
+            anchor_y = (
+                (v_bar.value() + (viewport.height() / 2.0)) / float(old_height)
+                if old_height > viewport.height()
+                else 0.5
+            )
+
+        percent = int(percent)
+        self._zoom_value_label.setText(f"{percent}%")
+        self._label.set_zoom_percent(percent)
+
+        def _restore_anchor() -> None:
+            if int(self._zoom_slider.value()) != percent:
+                return
+            if anchor_viewport is None:
+                h_bar.setValue(round((anchor_x * self._label.width()) - (viewport.width() / 2.0)))
+                v_bar.setValue(round((anchor_y * self._label.height()) - (viewport.height() / 2.0)))
+                return
+
+            label_origin = self._label.mapTo(viewport, QPoint(0, 0))
+            anchored_x = label_origin.x() + (anchor_x * self._label.width())
+            anchored_y = label_origin.y() + (anchor_y * self._label.height())
+            h_bar.setValue(h_bar.value() + round(anchored_x - anchor_viewport.x()))
+            v_bar.setValue(v_bar.value() + round(anchored_y - anchor_viewport.y()))
+
+        # Resize events normally update the scroll ranges synchronously. Restore
+        # now for rapid wheel input, then once more after layout as a safeguard.
+        _restore_anchor()
+        QTimer.singleShot(0, _restore_anchor)
+
+    def _fit_screenshot(self) -> None:
+        source_size = self._label.source_size()
+        if source_size.width() <= 0 or source_size.height() <= 0:
+            return
+        viewport_size = self._scroll.viewport().size()
+        width_ratio = max(1, viewport_size.width() - 4) / float(source_size.width())
+        height_ratio = max(1, viewport_size.height() - 4) / float(source_size.height())
+        fit_percent = round(min(width_ratio, height_ratio) * 100.0)
+        self._zoom_slider.setValue(
+            max(
+                _ZoomableScreenshotLabel.MIN_ZOOM_PERCENT,
+                min(_ZoomableScreenshotLabel.MAX_ZOOM_PERCENT, fit_percent),
+            )
+        )
+
+
+class PointPickDialog(_ScreenshotSelectorDialog):
+    """Modal dialog that lets the user pick a single point on a screenshot."""
+
+    def __init__(self, pixmap: QPixmap, title: str, parent=None):
+        self._point: Optional[Tuple[float, float, int, int]] = None
+        super().__init__(
+            pixmap,
+            title,
+            "Click on the screenshot to select the coordinate.",
+            _PointPickLabel,
+            parent,
+        )
+        self._label.point_selected.connect(self._on_point_selected)
+
+    def _on_point_selected(self, point: tuple):
+        try:
+            xf, yf, px, py = point
+            self._point = (float(xf), float(yf), int(px), int(py))
+        except Exception:
+            self._point = None
+        if self._point is not None:
+            self.accept()
+
+    def selected_point(self) -> Optional[Tuple[float, float, int, int]]:
+        return self._point
+
+
+class _SelectableLabel(_ZoomableScreenshotLabel):
+    """Zoomable screenshot label that exposes a drag-to-select ROI signal."""
+    roi_selected = Signal(tuple)
+
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(pixmap, parent)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._rubber = QRubberBand(QRubberBand.Shape.Rectangle, self)
+        self._origin: Optional[QPointF] = None
+
+    def set_zoom_percent(self, percent: int) -> None:
+        self._origin = None
+        self._rubber.hide()
+        self._rubber.setGeometry(QRect())
+        super().set_zoom_percent(percent)
+
+    def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        self._origin = event.position()
+        self._rubber.setGeometry(QRect(self._origin.toPoint(), QSize()))
+        self._rubber.show()
+
+    def mouseMoveEvent(self, event):
+        if self._origin is None:
+            return
+        current = event.position().toPoint()
+        rect = QRect(self._origin.toPoint(), current).normalized()
+        self._rubber.setGeometry(rect)
+
+    def mouseReleaseEvent(self, event):
+        if self._origin is None:
+            return
+        current = event.position()
+        origin = self._origin
+        self._rubber.hide()
+        self._rubber.setGeometry(QRect())
+
+        self._origin = None
+        left = max(0.0, min(float(self.width()), min(origin.x(), current.x())))
+        top = max(0.0, min(float(self.height()), min(origin.y(), current.y())))
+        right = max(0.0, min(float(self.width()), max(origin.x(), current.x())))
+        bottom = max(0.0, min(float(self.height()), max(origin.y(), current.y())))
+        selection_width = right - left
+        selection_height = bottom - top
+        if selection_width < 2.0 or selection_height < 2.0:
+            return
+
+        w = max(1, self.width())
+        h = max(1, self.height())
+        roi = (left / w, top / h, selection_width / w, selection_height / h)
+        self.roi_selected.emit(roi)
+
+
+class ROICropDialog(_ScreenshotSelectorDialog):
+    """Modal dialog that lets the user pick a chat ROI."""
+    def __init__(self, pixmap: QPixmap, parent=None, *, title: str = "Select Chat Area", hint: str = "Drag to draw the chat box. Release to save."):
+        self._roi: Optional[Tuple[float, float, float, float]] = None
+        super().__init__(pixmap, title, hint, _SelectableLabel, parent)
+        self._label.roi_selected.connect(self._on_roi_selected)
+
+    def _on_roi_selected(self, roi: Tuple[float, float, float, float]):
+        self._roi = roi
+        self.accept()
+
+    def selected_roi(self) -> Optional[Tuple[float, float, float, float]]:
+        return self._roi
+
+
+class OCRAlertStopDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._drag_offset: Optional[QPoint] = None
+        self.setWindowTitle("OCR Alert")
+        self.setModal(False)
+        self.setWindowFlags(
+            Qt.WindowType.Dialog
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setObjectName("ocrAlertStopWindow")
+        self.setMinimumWidth(220)
+        self.setStyleSheet(
+            f"""
+            QDialog#ocrAlertStopWindow {{
+                background-color: {ModernStyle.SURFACE};
+                border: 1px solid {ModernStyle.BORDER};
+                border-radius: 10px;
+            }}
+            QLabel#ocrAlertTitle {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.SURFACE};
+                font-weight: 600;
+            }}
+            QPushButton#ocrAlertStopButton {{
+                background-color: {ModernStyle.PRIMARY};
+                color: white;
+                border: none;
+                border-radius: 6px;
+                padding: 4px 12px;
+                font-weight: 600;
+            }}
+            QPushButton#ocrAlertStopButton:hover {{
+                background-color: {ModernStyle.PRIMARY_VARIANT};
+            }}
+            """
+        )
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(8)
+
+        self.title_label = QLabel("Stop OCR Alert")
+        self.title_label.setObjectName("ocrAlertTitle")
+        self.title_label.setCursor(Qt.CursorShape.SizeAllCursor)
+        layout.addWidget(self.title_label, 1)
+
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setObjectName("ocrAlertStopButton")
+        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.stop_btn)
+
+    def mousePressEvent(self, event):
+        try:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        except Exception:
+            self._drag_offset = None
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None:
+            try:
+                self.move(event.globalPosition().toPoint() - self._drag_offset)
+            except Exception:
+                pass
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+
+def _activity_days_since(timestamp: object, *, now: Optional[float] = None) -> Optional[float]:
+    ts = _coerce_activity_timestamp(timestamp)
+    if ts <= 0:
+        return None
+    try:
+        ref = float(time.time() if now is None else now)
+        return max(0.0, (ref - float(ts)) / _SECONDS_PER_DAY)
+    except Exception:
+        return None
+
+
+def _activity_tooltip(timestamp: object) -> str:
+    ts = _coerce_activity_timestamp(timestamp)
+    days = _activity_days_since(ts)
+    if ts <= 0 or days is None:
+        return "Never launched"
+    try:
+        launched = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        launched = "Unknown"
+    return f"Last launched: {launched}\nActivity age: {days:.3f} days"
+
+
+_BULK_DELETE_FLAG_LABELS = {
+    "disabled": "Disabled",
+    "bad": "Bad Cookie",
+    "cap": "Captcha Lock",
+}
+
+
+def _matches_bulk_user_delete_filters(
+    user_info: object,
+    *,
+    use_inactivity: bool,
+    inactive_days: int,
+    include_never_launched: bool,
+    selected_flags: Sequence[str],
+    match_all_flags: bool = False,
+    now: Optional[float] = None,
+) -> bool:
+    """Return whether a user matches the guarded bulk-delete criteria."""
+    if not isinstance(user_info, dict):
+        return False
+
+    flag_keys = [str(key) for key in selected_flags if str(key) in _BULK_DELETE_FLAG_LABELS]
+    if not bool(use_inactivity) and not flag_keys:
+        # An empty filter must never behave like "delete everything". The dialog
+        # exposes that destructive operation through a separate confirmed action.
+        return False
+
+    if bool(use_inactivity):
+        timestamp = _coerce_activity_timestamp(user_info.get("last_launch", 0.0))
+        if timestamp <= 0:
+            if not bool(include_never_launched):
+                return False
+        else:
+            age = _activity_days_since(timestamp, now=now)
+            if age is None or age < max(0, int(inactive_days)):
+                return False
+
+    if flag_keys:
+        values = [bool(user_info.get(key, False)) for key in flag_keys]
+        if bool(match_all_flags):
+            if not all(values):
+                return False
+        elif not any(values):
+            return False
+
+    return True
+
+
 def _activity_color_for_days(days: Optional[float]) -> QColor:
     if days is None:
         return QColor("#6b7280")
@@ -4018,5329 +1643,6 @@ class _LaunchPriorityDelegate(QStyledItemDelegate):
 
     def setModelData(self, editor, model, index):
         model.setData(index, coerce_launch_priority(editor.value()), Qt.ItemDataRole.EditRole)
-
-
-class _AccountCheckListItem(QListWidgetItem):
-    """QCheckBox-compatible adapter backed by QListWidget's item model."""
-
-    _SEARCH_ROLE = int(Qt.ItemDataRole.UserRole) + 1
-
-    def __init__(self, text: str, uid: str, search_text: str):
-        super().__init__(str(text))
-        self.setData(Qt.ItemDataRole.UserRole, str(uid))
-        self.setData(self._SEARCH_ROLE, str(search_text))
-        self.setFlags(self.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-        self.setCheckState(Qt.CheckState.Unchecked)
-
-    def isChecked(self) -> bool:
-        return self.checkState() == Qt.CheckState.Checked
-
-    def setChecked(self, checked: bool) -> None:
-        self.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-
-    def setVisible(self, visible: bool) -> None:
-        self.setHidden(not bool(visible))
-
-    def property(self, name: str):
-        if name == "user_id":
-            return self.data(Qt.ItemDataRole.UserRole)
-        if name == "search_text":
-            return self.data(self._SEARCH_ROLE)
-        return None
-
-
-class _AutoItemSpinBox(QSpinBox):
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        try:
-            opt = QStyleOptionSpinBox()
-            self.initStyleOption(opt)
-
-            up_rect = self.style().subControlRect(
-                QStyle.ComplexControl.CC_SpinBox,
-                opt,
-                QStyle.SubControl.SC_SpinBoxUp,
-                self,
-            )
-            down_rect = self.style().subControlRect(
-                QStyle.ComplexControl.CC_SpinBox,
-                opt,
-                QStyle.SubControl.SC_SpinBoxDown,
-                self,
-            )
-
-            enabled = self.isEnabled()
-            try:
-                step_enabled = self.stepEnabled()
-            except Exception:
-                step_enabled = QAbstractSpinBox.StepEnabledFlag.StepUpEnabled | QAbstractSpinBox.StepEnabledFlag.StepDownEnabled
-
-            up_enabled = enabled and bool(step_enabled & QAbstractSpinBox.StepEnabledFlag.StepUpEnabled)
-            down_enabled = enabled and bool(step_enabled & QAbstractSpinBox.StepEnabledFlag.StepDownEnabled)
-
-            def _draw_triangle(rect: QRect, direction: str):
-                r = rect.adjusted(7, 5, -7, -5)
-                if r.width() <= 1 or r.height() <= 1:
-                    r = rect.adjusted(4, 4, -4, -4)
-                if r.width() <= 1 or r.height() <= 1:
-                    return
-
-                cx = float(r.center().x())
-                top = float(r.top())
-                bottom = float(r.bottom())
-                left = float(r.left())
-                right = float(r.right())
-
-                path = QPainterPath()
-                if direction == "up":
-                    path.moveTo(cx, top)
-                    path.lineTo(right, bottom)
-                    path.lineTo(left, bottom)
-                else:
-                    path.moveTo(left, top)
-                    path.lineTo(right, top)
-                    path.lineTo(cx, bottom)
-                path.closeSubpath()
-                painter.drawPath(path)
-
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(Qt.PenStyle.NoPen)
-
-            painter.setBrush(QColor(ModernStyle.TEXT_PRIMARY if up_enabled else ModernStyle.TEXT_SECONDARY))
-            _draw_triangle(up_rect, "up")
-
-            painter.setBrush(QColor(ModernStyle.TEXT_PRIMARY if down_enabled else ModernStyle.TEXT_SECONDARY))
-            _draw_triangle(down_rect, "down")
-
-            painter.end()
-        except Exception:
-            return None
-
-
-class _AutoActionsMonitorTableModel(QAbstractTableModel):
-    """Virtual monitor table that only creates data for cells Qt is painting."""
-
-    HEADERS = ("User", "Action", "Status", "Next In", "Cooldown", "Context", "Trigger")
-    STATUS_COLORS = {
-        "ready": ModernStyle.SECONDARY,
-        "running": ModernStyle.PRIMARY,
-        "triggered": ModernStyle.PRIMARY,
-        "cooldown": ModernStyle.WARNING,
-        "alert": ModernStyle.WARNING,
-        "waiting": ModernStyle.TEXT_SECONDARY,
-        "blocked": ModernStyle.ERROR,
-        "disabled": ModernStyle.TEXT_SECONDARY,
-        "complete": ModernStyle.SECONDARY,
-    }
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._rows: List[Dict[str, Any]] = []
-        self._sort_column = 0
-        self._sort_order = Qt.SortOrder.AscendingOrder
-
-    @staticmethod
-    def _duration_text(seconds) -> str:
-        try:
-            value = max(0.0, float(seconds or 0.0))
-        except Exception:
-            value = 0.0
-        if value <= 0.0:
-            return "-"
-        total = int(value + 0.999)
-        hours, rem = divmod(total, 3600)
-        minutes, secs = divmod(rem, 60)
-        if hours:
-            return f"{hours:d}:{minutes:02d}:{secs:02d}"
-        return f"{minutes:d}:{secs:02d}"
-
-    @staticmethod
-    def _trigger_text(row: Dict[str, Any]) -> str:
-        trigger_type = str(row.get("trigger_type") or "normal")
-        if trigger_type == "ocr_filter":
-            return f"OCR ({len(row.get('trigger_filter_ids') or [])})"
-        if trigger_type == "merchant":
-            return f"Merchant ({len(row.get('trigger_merchants') or [])})"
-        if trigger_type == "action_row":
-            return "Action row"
-        return "Normal"
-
-    @staticmethod
-    def _context_text(row: Dict[str, Any]) -> str:
-        biome = str(row.get("biome") or "").strip()
-        try:
-            pid = int(row.get("pid", 0) or 0)
-        except Exception:
-            pid = 0
-        parts = []
-        if biome:
-            parts.append(biome)
-        if pid > 0:
-            parts.append(f"PID {pid}")
-        return "  /  ".join(parts) or "No window"
-
-    def _display_value(self, row: Dict[str, Any], column: int):
-        if column == 0:
-            return str(row.get("username") or row.get("uid") or "")
-        if column == 1:
-            return str(row.get("action_name") or "")
-        if column == 2:
-            return str(row.get("status_detail") or "")
-        if column == 3:
-            if str(row.get("status") or "") == "ready":
-                return "Now"
-            return self._duration_text(row.get("remaining_s"))
-        if column == 4:
-            return self._duration_text(row.get("cooldown_s"))
-        if column == 5:
-            return self._context_text(row)
-        if column == 6:
-            return self._trigger_text(row)
-        return ""
-
-    def _sort_value(self, row: Dict[str, Any], column: int):
-        if column == 3:
-            try:
-                remaining = float(row.get("remaining_s", 0.0) or 0.0)
-            except Exception:
-                remaining = 0.0
-            if str(row.get("status") or "") == "ready":
-                return 0.0
-            return remaining if remaining > 0.0 else float("inf")
-        if column == 4:
-            try:
-                return float(row.get("cooldown_s", 0.0) or 0.0)
-            except Exception:
-                return 0.0
-        return str(self._display_value(row, column)).casefold()
-
-    def set_rows(self, rows) -> None:
-        ordered = list(rows or [])
-        ordered.sort(
-            key=lambda row: self._sort_value(row, self._sort_column),
-            reverse=self._sort_order == Qt.SortOrder.DescendingOrder,
-        )
-        self.beginResetModel()
-        self._rows = ordered
-        self.endResetModel()
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self._rows)
-
-    def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.HEADERS)
-
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if (
-            role == Qt.ItemDataRole.DisplayRole
-            and orientation == Qt.Orientation.Horizontal
-            and 0 <= int(section) < len(self.HEADERS)
-        ):
-            return self.HEADERS[int(section)]
-        return None
-
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid() or not (0 <= index.row() < len(self._rows)):
-            return None
-        row = self._rows[index.row()]
-        column = index.column()
-
-        if role == Qt.ItemDataRole.DisplayRole:
-            return self._display_value(row, column)
-
-        if role == Qt.ItemDataRole.ForegroundRole and column == 2:
-            color = self.STATUS_COLORS.get(
-                str(row.get("status") or ""),
-                ModernStyle.TEXT_PRIMARY,
-            )
-            return QBrush(QColor(color))
-
-        if role == Qt.ItemDataRole.FontRole and column == 2:
-            font = QFont()
-            font.setBold(True)
-            return font
-
-        if role != Qt.ItemDataRole.ToolTipRole:
-            return None
-
-        uid = str(row.get("uid") or "")
-        if column == 0:
-            return f"User ID: {uid}"
-        if column == 1:
-            mode = str(row.get("repeat_mode") or "repeat")
-            if mode == "once_per_pid":
-                mode_text = "Once / PID"
-            elif mode == "count":
-                mode_text = f"Max {int(row.get('repeat_count', 1) or 1)} / startup"
-            elif mode == "count_per_trigger":
-                mode_text = f"x{int(row.get('repeat_count', 1) or 1)} / trigger"
-            else:
-                mode_text = "Repeat"
-            allowed_biomes = list(row.get("allowed_biomes") or [])
-            return (
-                f"Action row {int(row.get('action_index', 0) or 0) + 1}\n"
-                f"Mode: {mode_text}\n"
-                f"Cooldown: {self._duration_text(row.get('cooldown_s'))}\n"
-                f"Startup delay: {self._duration_text(row.get('startup_delay_s'))}\n"
-                f"Biomes: {', '.join(allowed_biomes) if allowed_biomes else 'Any'}"
-            )
-        if column == 5:
-            menu_state = row.get("in_menu")
-            if menu_state is True:
-                menu_text = "In menu"
-            elif menu_state is False:
-                menu_text = "Out of menu"
-            else:
-                menu_text = "Menu state unknown"
-            return f"User ID: {uid}\n{menu_text}"
-        if column == 6:
-            last_trigger_at = float(row.get("last_trigger_at", 0.0) or 0.0)
-            last_trigger_text = (
-                self._duration_text(max(0.0, time.time() - last_trigger_at)) + " ago"
-                if last_trigger_at > 0.0
-                else "-"
-            )
-            trigger_type = str(row.get("trigger_type") or "normal")
-            if trigger_type == "ocr_filter":
-                filter_ids = list(row.get("trigger_filter_ids") or [])
-                return (
-                    "OCR filters: "
-                    + (", ".join(str(value) for value in filter_ids) if filter_ids else "None")
-                    + f"\nLast trigger: {last_trigger_text}"
-                )
-            if trigger_type == "merchant":
-                merchants = list(row.get("trigger_merchants") or [])
-                return (
-                    "Merchants: "
-                    + (", ".join(str(value) for value in merchants) if merchants else "None")
-                    + f"\nLast trigger: {last_trigger_text}"
-                )
-            return "Runs without an event trigger."
-        return None
-
-    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
-        if not 0 <= int(column) < len(self.HEADERS):
-            return
-        self._sort_column = int(column)
-        self._sort_order = order
-        self.layoutAboutToBeChanged.emit()
-        self._rows.sort(
-            key=lambda row: self._sort_value(row, self._sort_column),
-            reverse=self._sort_order == Qt.SortOrder.DescendingOrder,
-        )
-        self.layoutChanged.emit()
-
-
-class _AutoActionsMonitorHeader(QHeaderView):
-    def sectionSizeFromContents(self, logical_index):
-        size = super().sectionSizeFromContents(logical_index)
-        # Every column can become the active sort column, so permanently reserve
-        # room for the gap and 8 px direction arrow instead of resizing on click.
-        return QSize(max(90, size.width() + 18), max(36, size.height()))
-
-    def paintSection(self, painter, rect, logical_index):
-        if not rect.isValid():
-            return
-
-        painter.save()
-        try:
-            painter.fillRect(rect, QColor(ModernStyle.SURFACE_VARIANT))
-            painter.setPen(QPen(QColor(ModernStyle.BORDER), 1))
-            painter.drawLine(rect.topRight(), rect.bottomRight())
-            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
-
-            label = self.model().headerData(
-                logical_index,
-                self.orientation(),
-                Qt.ItemDataRole.DisplayRole,
-            )
-            label = str(label or "")
-
-            font = painter.font()
-            font.setBold(True)
-            painter.setFont(font)
-            metrics = painter.fontMetrics()
-
-            is_sorted = (
-                self.isSortIndicatorShown()
-                and logical_index == self.sortIndicatorSection()
-            )
-            arrow_width = 8 if is_sorted else 0
-            arrow_gap = 5 if is_sorted else 0
-            text_limit = max(0, rect.width() - 20 - arrow_width - arrow_gap)
-            visible_label = metrics.elidedText(
-                label,
-                Qt.TextElideMode.ElideRight,
-                text_limit,
-            )
-            text_width = metrics.horizontalAdvance(visible_label)
-            content_width = text_width + arrow_gap + arrow_width
-            start_x = rect.x() + max(8, (rect.width() - content_width) // 2)
-
-            painter.setPen(QColor(ModernStyle.TEXT_PRIMARY))
-            text_rect = QRect(
-                int(start_x),
-                rect.y(),
-                int(text_width),
-                rect.height(),
-            )
-            painter.drawText(
-                text_rect,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                visible_label,
-            )
-
-            if is_sorted:
-                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-                arrow_x = float(start_x + text_width + arrow_gap)
-                center_y = float(rect.center().y())
-                arrow = QPainterPath()
-                if self.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder:
-                    arrow.moveTo(arrow_x, center_y + 2.5)
-                    arrow.lineTo(arrow_x + 4.0, center_y - 2.5)
-                    arrow.lineTo(arrow_x + 8.0, center_y + 2.5)
-                else:
-                    arrow.moveTo(arrow_x, center_y - 2.5)
-                    arrow.lineTo(arrow_x + 4.0, center_y + 2.5)
-                    arrow.lineTo(arrow_x + 8.0, center_y - 2.5)
-                arrow.closeSubpath()
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(ModernStyle.TEXT_SECONDARY))
-                painter.drawPath(arrow)
-        finally:
-            painter.restore()
-
-
-class _AutoActionsMonitorDialog(QDialog):
-    _snapshot_result = Signal(object, object)
-
-    def __init__(self, snapshot_provider, parent=None):
-        super().__init__(parent)
-        self._snapshot_provider = snapshot_provider
-        self.setObjectName("autoActionsMonitor")
-        self.setWindowTitle("Auto Actions Monitor")
-        self.resize(1040, 600)
-        self.setMinimumSize(800, 440)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
-        self.setStyleSheet(
-            f"""
-            QDialog#autoActionsMonitor {{
-                background-color: {ModernStyle.BACKGROUND};
-                color: {ModernStyle.TEXT_PRIMARY};
-            }}
-            QDialog#autoActionsMonitor QLabel {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background: transparent;
-            }}
-            QDialog#autoActionsMonitor QLabel[monitorRole="subtitle"],
-            QDialog#autoActionsMonitor QLabel[monitorRole="muted"] {{
-                color: {ModernStyle.TEXT_SECONDARY};
-            }}
-            QDialog#autoActionsMonitor QLabel[monitorRole="stat"] {{
-                background-color: {ModernStyle.SURFACE};
-                border: 1px solid {ModernStyle.BORDER};
-                border-radius: 9px;
-                padding: 10px 12px;
-                min-width: 112px;
-            }}
-            QDialog#autoActionsMonitor QLabel[monitorRole="empty"] {{
-                color: {ModernStyle.TEXT_SECONDARY};
-                background-color: {ModernStyle.SURFACE};
-                border: 1px dashed {ModernStyle.BORDER};
-                border-radius: 10px;
-                padding: 24px;
-            }}
-            QDialog#autoActionsMonitor QLineEdit,
-            QDialog#autoActionsMonitor QComboBox {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.SURFACE};
-                border: 1px solid {ModernStyle.BORDER};
-                border-radius: 7px;
-                padding: 7px 10px;
-                min-height: 22px;
-            }}
-            QDialog#autoActionsMonitor QLineEdit:focus,
-            QDialog#autoActionsMonitor QComboBox:focus {{
-                border-color: {ModernStyle.PRIMARY};
-            }}
-            QDialog#autoActionsMonitor QComboBox::drop-down {{
-                border: none;
-                width: 24px;
-            }}
-            QDialog#autoActionsMonitor QComboBox QAbstractItemView {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.SURFACE};
-                border: 1px solid {ModernStyle.BORDER};
-                selection-background-color: {ModernStyle.PRIMARY_VARIANT};
-                outline: none;
-            }}
-            QDialog#autoActionsMonitor QPushButton {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.PRIMARY};
-                border: 1px solid {ModernStyle.PRIMARY};
-                border-radius: 7px;
-                padding: 7px 14px;
-                min-height: 22px;
-                font-weight: 600;
-            }}
-            QDialog#autoActionsMonitor QPushButton:hover {{
-                background-color: {ModernStyle.PRIMARY_VARIANT};
-                border-color: {ModernStyle.PRIMARY_VARIANT};
-            }}
-            QDialog#autoActionsMonitor QPushButton[kind="secondary"] {{
-                background-color: {ModernStyle.SURFACE_VARIANT};
-                border-color: {ModernStyle.BORDER};
-            }}
-            QDialog#autoActionsMonitor QPushButton[kind="secondary"]:hover {{
-                background-color: {ModernStyle.SURFACE};
-                border-color: {ModernStyle.PRIMARY};
-            }}
-            QDialog#autoActionsMonitor QTableView {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.SURFACE};
-                alternate-background-color: {ModernStyle.SURFACE};
-                border: 1px solid {ModernStyle.BORDER};
-                border-radius: 10px;
-                gridline-color: transparent;
-                selection-background-color: {ModernStyle.PRIMARY_VARIANT};
-                selection-color: {ModernStyle.TEXT_PRIMARY};
-                outline: none;
-            }}
-            QDialog#autoActionsMonitor QTableView::item {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: transparent;
-                border-bottom: 1px solid {ModernStyle.BORDER};
-                padding: 7px 9px;
-            }}
-            QDialog#autoActionsMonitor QTableView::item:selected {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.PRIMARY_VARIANT};
-            }}
-            QDialog#autoActionsMonitor QHeaderView::section {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.SURFACE_VARIANT};
-                border: none;
-                border-right: 1px solid {ModernStyle.BORDER};
-                padding: 9px 10px;
-                font-weight: 700;
-            }}
-            QDialog#autoActionsMonitor QScrollBar:vertical {{
-                background-color: {ModernStyle.SURFACE};
-                border: none;
-                width: 11px;
-                margin: 2px;
-            }}
-            QDialog#autoActionsMonitor QScrollBar::handle:vertical {{
-                background-color: {ModernStyle.SURFACE_VARIANT};
-                border-radius: 5px;
-                min-height: 28px;
-            }}
-            QDialog#autoActionsMonitor QScrollBar::add-line:vertical,
-            QDialog#autoActionsMonitor QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            QToolTip {{
-                color: {ModernStyle.TEXT_PRIMARY};
-                background-color: {ModernStyle.SURFACE_VARIANT};
-                border: 1px solid {ModernStyle.BORDER};
-                padding: 6px;
-            }}
-            """
-        )
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(12)
-
-        title = QLabel("Auto Actions Monitor")
-        title.setStyleSheet("font-size: 18px; font-weight: 700;")
-        layout.addWidget(title)
-        subtitle = QLabel(
-            "Choose a user or action to narrow the view. Click any column header to sort; hover rows for details."
-        )
-        subtitle.setProperty("monitorRole", "subtitle")
-        layout.addWidget(subtitle)
-
-        stats = QHBoxLayout()
-        stats.setSpacing(8)
-        self.engine_stat = QLabel()
-        self.users_stat = QLabel()
-        self.active_stat = QLabel()
-        self.attention_stat = QLabel()
-        for label in (self.engine_stat, self.users_stat, self.active_stat, self.attention_stat):
-            label.setProperty("monitorRole", "stat")
-            stats.addWidget(label)
-        stats.addStretch()
-        layout.addLayout(stats)
-
-        browse_controls = QHBoxLayout()
-        browse_controls.setSpacing(8)
-        browse_label = QLabel("Browse by:")
-        browse_label.setProperty("monitorRole", "muted")
-        browse_controls.addWidget(browse_label)
-        self.browse_mode = QComboBox()
-        self.browse_mode.setMinimumWidth(160)
-        self.browse_mode.addItem("User → Actions", "user")
-        self.browse_mode.addItem("Action → Users", "action")
-        browse_controls.addWidget(self.browse_mode)
-        self.browse_selection = QComboBox()
-        self.browse_selection.setMinimumWidth(280)
-        browse_controls.addWidget(self.browse_selection)
-        self.browse_hint = QLabel()
-        self.browse_hint.setProperty("monitorRole", "muted")
-        browse_controls.addWidget(self.browse_hint, 1)
-        layout.addLayout(browse_controls)
-
-        controls = QHBoxLayout()
-        controls.setSpacing(8)
-        self.filter_edit = QLineEdit()
-        self.filter_edit.setPlaceholderText("Search users or actions...")
-        self.filter_edit.setClearButtonEnabled(True)
-        controls.addWidget(self.filter_edit, 1)
-        self.status_filter = QComboBox()
-        self.status_filter.setMinimumWidth(160)
-        self.status_filter.addItem("All statuses", "all")
-        self.status_filter.addItem("Needs attention", "attention")
-        self.status_filter.addItem("Running / queued", "active")
-        self.status_filter.addItem("On cooldown", "cooldown")
-        self.status_filter.addItem("Ready", "ready")
-        self.status_filter.addItem("Waiting", "waiting")
-        self.status_filter.addItem("Completed", "complete")
-        controls.addWidget(self.status_filter)
-        refresh_btn = QPushButton("Refresh Now")
-        refresh_btn.setProperty("kind", "secondary")
-        refresh_btn.clicked.connect(self.refresh)
-        controls.addWidget(refresh_btn)
-        layout.addLayout(controls)
-
-        self.table = QTableView()
-        self._table_model = _AutoActionsMonitorTableModel(self.table)
-        self.table.setModel(self._table_model)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setAlternatingRowColors(False)
-        self.table.setShowGrid(False)
-        self.table.setWordWrap(False)
-        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(38)
-        header = _AutoActionsMonitorHeader(Qt.Orientation.Horizontal, self.table)
-        self.table.setHorizontalHeader(header)
-        header.setSectionsClickable(True)
-        header.setHighlightSections(False)
-        header.setMinimumSectionSize(90)
-        header.setResizeContentsPrecision(100)
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-        self.table.setSortingEnabled(True)
-        self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
-        header.setSortIndicatorShown(True)
-        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
-        layout.addWidget(self.table, 1)
-
-        self.empty_label = QLabel()
-        self.empty_label.setProperty("monitorRole", "empty")
-        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_label.setMinimumHeight(160)
-        self.empty_label.hide()
-        layout.addWidget(self.empty_label, 1)
-
-        footer = QHBoxLayout()
-        self.updated_label = QLabel()
-        self.updated_label.setProperty("monitorRole", "muted")
-        footer.addWidget(self.updated_label)
-        footer.addStretch()
-        close_btn = QPushButton("Close")
-        close_btn.setProperty("kind", "secondary")
-        close_btn.clicked.connect(self.close)
-        footer.addWidget(close_btn)
-        layout.addLayout(footer)
-
-        self._latest_snapshot = {}
-        self._browse_choices_signature = None
-        self._snapshot_in_flight = False
-        self._snapshot_result.connect(self._on_snapshot_result)
-        self.browse_mode.currentIndexChanged.connect(self._on_browse_mode_changed)
-        self.browse_selection.currentIndexChanged.connect(self._populate_table)
-        self.filter_edit.textChanged.connect(self._populate_table)
-        self.status_filter.currentIndexChanged.connect(self._populate_table)
-        self._refresh_timer = QTimer(self)
-        self._refresh_timer.setInterval(1000)
-        self._refresh_timer.timeout.connect(self.refresh)
-        self._refresh_timer.start()
-        self.engine_stat.setText("Loading...")
-        self.users_stat.setText("Loading...")
-        self.active_stat.setText("Loading...")
-        self.attention_stat.setText("Loading...")
-        self.empty_label.setText("Loading monitor data...")
-        self.table.hide()
-        self.empty_label.show()
-        self.refresh()
-
-    def _on_browse_mode_changed(self, *_):
-        self._refresh_browse_choices()
-        self._populate_table()
-
-    def _refresh_browse_choices(self):
-        rows = list((self._latest_snapshot or {}).get("rows") or [])
-        mode = str(self.browse_mode.currentData() or "user")
-        previous = self.browse_selection.currentData()
-        if mode == "action":
-            actions = {}
-            for row in rows:
-                try:
-                    action_index = int(row.get("action_index", 0) or 0)
-                except Exception:
-                    action_index = 0
-                actions.setdefault(action_index, str(row.get("action_name") or f"Action {action_index + 1}"))
-            choices = tuple(
-                sorted(
-                    actions.items(),
-                    key=lambda entry: (str(entry[1]).casefold(), int(entry[0])),
-                )
-            )
-            self.browse_hint.setText("Choose an action to view its users.")
-        else:
-            users = {}
-            for row in rows:
-                uid = str(row.get("uid") or "").strip()
-                if uid:
-                    users.setdefault(uid, str(row.get("username") or uid))
-            choices = tuple(
-                sorted(
-                    users.items(),
-                    key=lambda entry: (str(entry[1]).casefold(), str(entry[0])),
-                )
-            )
-            self.browse_hint.setText("Choose a user to view their actions.")
-
-        signature = (mode, choices)
-        if signature == self._browse_choices_signature:
-            return
-        self._browse_choices_signature = signature
-        self.browse_selection.blockSignals(True)
-        try:
-            self.browse_selection.clear()
-            if mode == "action":
-                self.browse_selection.addItem("All actions", -1)
-                for action_index, action_name in choices:
-                    self.browse_selection.addItem(f"#{action_index + 1}  {action_name}", action_index)
-            else:
-                self.browse_selection.addItem("All users", "")
-                for uid, username in choices:
-                    self.browse_selection.addItem(username, uid)
-                    item_index = self.browse_selection.count() - 1
-                    self.browse_selection.setItemData(
-                        item_index,
-                        f"User ID: {uid}",
-                        Qt.ItemDataRole.ToolTipRole,
-                    )
-
-            selected_index = self.browse_selection.findData(previous)
-            self.browse_selection.setCurrentIndex(selected_index if selected_index >= 0 else 0)
-        finally:
-            self.browse_selection.blockSignals(False)
-
-    @staticmethod
-    def _duration_text(seconds) -> str:
-        try:
-            value = max(0.0, float(seconds or 0.0))
-        except Exception:
-            value = 0.0
-        if value <= 0.0:
-            return "-"
-        total = int(value + 0.999)
-        hours, rem = divmod(total, 3600)
-        minutes, secs = divmod(rem, 60)
-        if hours:
-            return f"{hours:d}:{minutes:02d}:{secs:02d}"
-        return f"{minutes:d}:{secs:02d}"
-
-    def refresh(self, *_):
-        # Coalesce timer ticks and manual refreshes while a large snapshot is
-        # being built. The Auto-Actions providers are already designed for use
-        # by the engine's worker thread, so collection does not belong on Qt's
-        # event loop.
-        if self._snapshot_in_flight:
-            return
-        self._snapshot_in_flight = True
-        provider = self._snapshot_provider
-
-        def _collect_snapshot() -> None:
-            try:
-                snapshot = provider() or {}
-                error = None
-            except Exception as exc:
-                snapshot = None
-                error = str(exc)
-            try:
-                self._snapshot_result.emit(snapshot, error)
-            except RuntimeError:
-                # The dialog may have closed while collection was in flight.
-                pass
-
-        QThreadPool.globalInstance().start(_FunctionRunnable(_collect_snapshot))
-
-    def _on_snapshot_result(self, snapshot, error):
-        self._snapshot_in_flight = False
-        if error is not None:
-            self.engine_stat.setText(
-                f"<span style='color:{ModernStyle.ERROR}; font-weight:700;'>Unavailable</span><br>"
-                "<span style='color:{0};'>Engine</span>".format(ModernStyle.TEXT_SECONDARY)
-            )
-            self.empty_label.setText(f"Monitor data is unavailable.\n{error}")
-            self.table.hide()
-            self.empty_label.show()
-            return
-        snapshot = snapshot or {}
-        self._latest_snapshot = snapshot
-        self._refresh_browse_choices()
-        running = bool(snapshot.get("engine_running", False))
-        enabled = bool(snapshot.get("enabled", False))
-        users = int(snapshot.get("selected_user_count", 0) or 0)
-        rows = list(snapshot.get("rows") or [])
-        active = sum(
-            1
-            for row in rows
-            if str(row.get("status") or "") in {"running", "triggered", "alert"}
-            or str(row.get("status_detail") or "") == "Action queued"
-        )
-        attention = sum(
-            1
-            for row in rows
-            if str(row.get("status") or "") == "blocked"
-        )
-
-        def _stat(label, value, color):
-            return (
-                f"<span style='color:{color}; font-size:15px; font-weight:700;'>{value}</span><br>"
-                f"<span style='color:{ModernStyle.TEXT_SECONDARY};'>{label}</span>"
-            )
-
-        engine_value = "Running" if running and enabled else ("Disabled" if running else "Stopped")
-        engine_color = ModernStyle.SECONDARY if running and enabled else ModernStyle.WARNING
-        self.engine_stat.setText(_stat("Engine", engine_value, engine_color))
-        self.users_stat.setText(_stat("Selected users", users, ModernStyle.TEXT_PRIMARY))
-        self.active_stat.setText(_stat("Active / queued", active, ModernStyle.PRIMARY))
-        self.attention_stat.setText(
-            _stat(
-                "Needs attention",
-                attention,
-                ModernStyle.ERROR if attention else ModernStyle.SECONDARY,
-            )
-        )
-        self.updated_label.setText(f"Updated {datetime.now().strftime('%H:%M:%S')}")
-        self._populate_table()
-
-    def _populate_table(self, *_):
-        rows = list((self._latest_snapshot or {}).get("rows") or [])
-        browse_mode = str(self.browse_mode.currentData() or "user")
-        browse_value = self.browse_selection.currentData()
-        if browse_mode == "action":
-            try:
-                action_index_filter = int(browse_value)
-            except Exception:
-                action_index_filter = -1
-            if action_index_filter >= 0:
-                rows = [
-                    row
-                    for row in rows
-                    if int(row.get("action_index", -1) or 0) == action_index_filter
-                ]
-        else:
-            uid_filter = str(browse_value or "").strip()
-            if uid_filter:
-                rows = [
-                    row
-                    for row in rows
-                    if str(row.get("uid") or "").strip() == uid_filter
-                ]
-
-        needle = self.filter_edit.text().strip().lower()
-        if needle:
-            rows = [
-                row
-                for row in rows
-                if needle
-                in " ".join(
-                    [
-                        str(row.get("username") or ""),
-                        str(row.get("uid") or ""),
-                        str(row.get("action_name") or ""),
-                        str(row.get("status_detail") or ""),
-                        str(row.get("biome") or ""),
-                        str(row.get("pid") or ""),
-                    ]
-                ).lower()
-            ]
-
-        status_filter = str(self.status_filter.currentData() or "all")
-        status_groups = {
-            "attention": {"blocked"},
-            "active": {"running", "triggered", "alert"},
-            "cooldown": {"cooldown"},
-            "ready": {"ready"},
-            "waiting": {"waiting"},
-            "complete": {"complete"},
-        }
-        allowed_statuses = status_groups.get(status_filter)
-        if allowed_statuses is not None:
-            rows = [
-                row
-                for row in rows
-                if (
-                    str(row.get("status") or "") in allowed_statuses
-                    and not (
-                        status_filter == "waiting"
-                        and str(row.get("status_detail") or "") == "Action queued"
-                    )
-                )
-                or (
-                    status_filter == "active"
-                    and str(row.get("status_detail") or "") == "Action queued"
-                )
-            ]
-
-        if not rows:
-            has_configured_rows = bool((self._latest_snapshot or {}).get("rows"))
-            if has_configured_rows:
-                if browse_mode == "action" and int(action_index_filter) >= 0:
-                    self.empty_label.setText("No users match this action and the current filters.")
-                elif browse_mode == "user" and uid_filter:
-                    self.empty_label.setText("No actions match this user and the current filters.")
-                else:
-                    self.empty_label.setText("No user actions match the current filters.")
-            else:
-                self.empty_label.setText(
-                    "Nothing to monitor yet.\nSelect users and add enabled action rows in Auto Actions."
-                )
-            self.table.hide()
-            self.empty_label.show()
-            return
-
-        self.empty_label.hide()
-        self.table.show()
-        self._table_model.set_rows(rows)
-
-
-class WorkerThread(QThread):
-    log_signal     = Signal(str)
-    status_signal  = Signal(object)
-    process_signal = Signal(object)
-    multiscope_signal = Signal(object)   # drives the Multiscope tab
-    multiscope_diagnostics_signal = Signal(object)
-    multiscope_log_signal = Signal(str)
-    merchant_signal = Signal(str, str)   # uid, merchant for Auto-Actions triggers
-    ready_signal = Signal()
-
-    def __init__(self, cfg_manager, resume_state: Optional[dict] = None):
-        super().__init__()
-        self.cfg_manager      = cfg_manager
-        self._resume_state    = resume_state
-        self.development_service_handler = None
-        self.running          = False
-        self._stop_event      = threading.Event()
-        self._resuming_from_snapshot = isinstance(resume_state, dict) and bool(resume_state)
-        self.manager          = None
-        self.process_mgr      = None
-        self.launcher         = None
-        self._ramp_thread     = None
-
-
-        self.user_states      = {}
-        self.timing_trackers  = {}
-        
-        # cooldown map: uid -> expiry epoch
-        self._recent_handoffs = {}
-        # seconds to protect the spare after we swap pools
-        self.handoff_grace = 20
-
-        self.restart_threshold = 0
-        self.initial_delay     = 0
-        self.launch_wait_for_log_mode = False
-        self.msedgewebview2_limiter_enabled = True
-        self._launch_tracking_lock = threading.Lock()
-        self._launch_slot_lock = threading.Lock()
-        self._latest_launch_pending_uid: Optional[str] = None
-        self._launch_gate_uid: Optional[str] = None
-        self._launch_gate_started_at: float = 0.0
-        self._launch_gate_min_delay_s: float = 0.0
-        self._launch_gate_log_confirmed_uid: Optional[str] = None
-        self._launch_gate_log_baseline: Optional[dict] = None
-        self._launch_gate_debug_last_key: str = ""
-        self._launch_gate_debug_last_ts: float = 0.0
-        self._msedge_timed_loop_active: bool = False
-        self._msedge_timed_loop_next_at: float = 0.0
-        self._msedge_timed_loop_interval_s: float = 2.0
-
-        # Spare / handoff controls
-        self.spares_mode       = False
-        self.handoff_lead      = 25
-        self.early_join_window = 90
-        
-        self._spares_num = 1    # numerator for fraction like 1/2, 3/4, 4/5
-        self._spares_den = 2
-
-        self.active_pool = set()      # type: Set[str]
-        self.spare_pool  = set()      # type: Set[str]
-        self.active_pool_order = []   # type: List[str]
-        self.spare_pool_order = []    # type: List[str]
-        self._last_pool_log_signature = None
-        self.handoff_for = {}         # type: Dict[str, str]     # donor_uid -> spare_uid
-        self.last_launch = {}         # type: Dict[str, float]   # uid -> epoch of last launch
-        self._skip_until_by_user = {}   # uid -> epoch (per-user backoff after a conflict)
-        self._restart_cursor = 0        # round-robin pointer into the restartables ring
-
-
-        self._last_proc_count = 0
-        self._last_growth_ts  = time.time()
-        self._active_pids_by_uid: Dict[str, Tuple[int, ...]] = {}
-        self._last_process_snapshot: Optional[dict] = None
-        self._server_context_by_label: Dict[str, Tuple[str, str]] = {}
-        self._private_server_owner_by_code: Dict[str, str] = {}
-        self._username_uid_index: Dict[str, str] = {}
-        self.log_inactivity_timeout = DEFAULT_CAP_WATCHDOG_SETTINGS["in_menu_none_timeout_seconds"]
-        self._action_queue = queue.Queue()
-        self._antiafk_action_lock = threading.Lock()
-        self._antiafk_last_action_by_uid: Dict[str, float] = {}
-
-        # Multiscope
-        self.ms = None  # ← NEW: MultiScopeEngine instance
-        
-        self._multiscope_user_grace_until: Dict[str, float] = {}
-        self._multiscope_synced_user_ids: Tuple[str, ...] = ()
-        self._last_good_set = set()  # tracks which users are currently 'good' (flagged/disabled == False)
-        self._reservations_ttl = 60  # seconds a server is "held" by a handoff pre-join
-        self.preconnect_grace = DEFAULT_CAP_WATCHDOG_SETTINGS["missing_username_timeout_seconds"]
-        self._preconnect_tracker = PreconnectTracker(grace_seconds=float(self.preconnect_grace))
-        self.missing_username_increments_cap = bool(
-            DEFAULT_CAP_WATCHDOG_SETTINGS["missing_username_increments_cap"]
-        )
-        self.in_menu_none_increments_cap = bool(
-            DEFAULT_CAP_WATCHDOG_SETTINGS["in_menu_none_increments_cap"]
-        )
-        self.cap_counter_limit = int(DEFAULT_CAP_WATCHDOG_SETTINGS["cap_counter_limit"])
-        self._waiting_usernames_since = {}  # uid -> epoch; cleaned up automatically
-        self._boot_phase = True  # use initial_delay for any launches during ramp
-
-        self._bootstrap_multiscope_rows: Optional[list] = None
-        self._bootstrap_multiscope_deadline: float = 0.0
-        try:
-            if isinstance(resume_state, dict):
-                rows = resume_state.get("multiscope_rows")
-                if isinstance(rows, list) and rows:
-                    self._bootstrap_multiscope_rows = rows
-                    self._bootstrap_multiscope_deadline = time.time() + 12.0
-        except Exception:
-            self._bootstrap_multiscope_rows = None
-            self._bootstrap_multiscope_deadline = 0.0
-
-    def record_antiafk_action(self, uid: str, ts: Optional[float] = None) -> None:
-        uid_s = str(uid or "").strip()
-        if not uid_s:
-            return
-        try:
-            ts_f = time.time() if ts is None else float(ts)
-        except Exception:
-            ts_f = time.time()
-        try:
-            with self._antiafk_action_lock:
-                self._antiafk_last_action_by_uid[uid_s] = ts_f
-        except Exception:
-            pass
-
-    def _get_antiafk_last_action_at(self, uid: str) -> float:
-        uid_s = str(uid or "").strip()
-        if not uid_s:
-            return 0.0
-        try:
-            with self._antiafk_action_lock:
-                return float(self._antiafk_last_action_by_uid.get(uid_s, 0.0) or 0.0)
-        except Exception:
-            return 0.0
-
-    def _current_launch_gate_delay(self) -> float:
-        try:
-            if bool(getattr(self, "_boot_phase", False)):
-                delay = float(getattr(self, "initial_delay", 0) or 0)
-            else:
-                timeouts = (getattr(self.manager, "timeouts", {}) or {})
-                delay = float(timeouts.get("launch_delay", 0) or 0)
-        except Exception:
-            delay = 0.0
-
-        if delay <= 0:
-            try:
-                delay = float(getattr(getattr(self, "launcher", None), "launch_delay", 0) or 0)
-            except Exception:
-                delay = 0.0
-        return max(0.0, delay)
-
-    def _last_recorded_launch_at(self) -> float:
-        latest = 0.0
-
-        try:
-            latest = max(latest, float((getattr(self, "timing_trackers", {}) or {}).get("relaunch", 0) or 0))
-        except Exception:
-            pass
-
-        try:
-            for st in (getattr(self, "user_states", {}) or {}).values():
-                if not isinstance(st, dict):
-                    continue
-                try:
-                    latest = max(latest, float(st.get("last_launch", 0) or 0))
-                except Exception:
-                    continue
-        except Exception:
-            pass
-
-        try:
-            for ts in (getattr(self, "last_launch", {}) or {}).values():
-                try:
-                    latest = max(latest, float(ts or 0))
-                except Exception:
-                    continue
-        except Exception:
-            pass
-
-        return max(0.0, latest)
-
-    def _sync_global_launch_timer(self, launched_at: Optional[float] = None) -> None:
-        try:
-            ts = time.time() if launched_at is None else float(launched_at)
-        except Exception:
-            ts = time.time()
-        if ts <= 0:
-            return
-
-        try:
-            if not isinstance(getattr(self, "timing_trackers", None), dict):
-                self.timing_trackers = {}
-            current = float(self.timing_trackers.get("relaunch", 0) or 0)
-            self.timing_trackers["relaunch"] = max(current, ts)
-        except Exception:
-            pass
-
-    def _seconds_until_launch_delay_ready(self, now: Optional[float] = None) -> float:
-        delay = self._current_launch_gate_delay()
-        if delay <= 0:
-            return 0.0
-        try:
-            ts = time.time() if now is None else float(now)
-        except Exception:
-            ts = time.time()
-        last_launch_at = self._last_recorded_launch_at()
-        if last_launch_at <= 0:
-            return 0.0
-        return max(0.0, (last_launch_at + delay) - ts)
-
-    def _wait_for_launch_delay_ready(self, reason: str = "launch") -> bool:
-        last_log_at = 0.0
-        reason_s = str(reason or "launch")
-        while self.running and not self._stop_event.is_set():
-            remain = self._seconds_until_launch_delay_ready()
-            if remain <= 0.0:
-                return True
-
-            now = time.time()
-            if last_log_at <= 0.0 or (now - last_log_at) >= 5.0:
-                try:
-                    self._log(f"[LaunchDelay] {reason_s}: waiting {remain:.1f}s before next launch")
-                except Exception:
-                    pass
-                last_log_at = now
-
-            if self._stop_event.wait(min(1.0, max(0.1, remain))):
-                break
-        return False
-
-    def _wait_for_launch_slot_ready(self, reason: str = "launch") -> bool:
-        while self.running and not self._stop_event.is_set():
-            if not self._wait_for_launch_delay_ready(reason):
-                return False
-            if not self._wait_for_launch_gate_ready():
-                return False
-            if self._try_reserve_launch_slot():
-                return True
-            # Another launch path won the slot between the two checks.  Loop
-            # through the normal wait so concurrent ramp/manual work cannot
-            # start two accounts in the same delay window.
-        return False
-
-    def _try_reserve_launch_slot(
-        self,
-        *,
-        now: Optional[float] = None,
-        strict_log_matches: Optional[dict] = None,
-        live_by_uid: Optional[dict] = None,
-    ) -> bool:
-        try:
-            ts = time.time() if now is None else float(now)
-        except Exception:
-            ts = time.time()
-        with self._launch_slot_lock:
-            if self._seconds_until_launch_delay_ready(ts) > 0.0:
-                return False
-            if not self._is_launch_gate_ready(
-                now=ts,
-                strict_log_matches=strict_log_matches,
-                live_by_uid=live_by_uid,
-            ):
-                return False
-            # Reserve before network/auth/PID work begins.  Failed and
-            # false-negative attempts must consume the same delay as success.
-            self._sync_global_launch_timer(ts)
-            return True
-
-    def _clear_launch_gate(self, uid: Optional[str] = None) -> None:
-        try:
-            with self._launch_tracking_lock:
-                if uid is not None and self._launch_gate_uid != str(uid):
-                    return
-                self._launch_gate_uid = None
-                self._launch_gate_started_at = 0.0
-                self._launch_gate_min_delay_s = 0.0
-                self._launch_gate_log_confirmed_uid = None
-                self._launch_gate_log_baseline = None
-        except Exception:
-            pass
-
-    def _capture_user_log_baseline(self, uid: str) -> dict:
-        uid_s = str(uid)
-        baseline = {"path": "", "generation_id": "", "session_started_at": 0.0, "marker_offset": -1}
-        try:
-            st = self.user_states.get(uid_s, {}) or {}
-            info = st.get("user_info", {}) if isinstance(st, dict) else {}
-            if not isinstance(info, dict):
-                info = {}
-            uname = str(info.get("username", "") or "").strip().lower()
-            if not uname:
-                return baseline
-            lookup = find_log_match(uname)
-            match = lookup.match
-            if match is None:
-                return baseline
-            baseline.update({
-                "path": str(match.path),
-                "generation_id": str(match.generation_id),
-                "session_started_at": float(match.session_started_at),
-                "marker_offset": int(match.marker_offset),
-            })
-        except Exception:
-            pass
-        return baseline
-
-    def _register_successful_launch(
-        self,
-        uid: str,
-        launched_at: Optional[float] = None,
-        *,
-        log_baseline: Optional[dict] = None,
-    ) -> None:
-        uid_s = str(uid)
-        # A prior process may already have reached the confirmed state.  Reset
-        # explicitly here instead of relying solely on a new PID creation time;
-        # PID registration can lag and timestamps may be temporarily missing.
-        try:
-            self._preconnect_tracker.reset(uid_s)
-        except Exception:
-            pass
-        try:
-            self.user_states.setdefault(uid_s, {})["log_generation_baseline"] = str(
-                (log_baseline or {}).get("generation_id") or ""
-            )
-        except Exception:
-            pass
-        try:
-            ts = time.time() if launched_at is None else float(launched_at)
-        except Exception:
-            ts = time.time()
-        min_delay = self._current_launch_gate_delay()
-        try:
-            with self._launch_tracking_lock:
-                self._latest_launch_pending_uid = uid_s
-                if self.launch_wait_for_log_mode:
-                    self._launch_gate_uid = uid_s
-                    self._launch_gate_started_at = ts
-                    self._launch_gate_min_delay_s = max(0.0, float(min_delay))
-                    self._launch_gate_log_confirmed_uid = None
-                    self._launch_gate_log_baseline = dict(log_baseline or {})
-                else:
-                    self._launch_gate_uid = None
-                    self._launch_gate_started_at = 0.0
-                    self._launch_gate_min_delay_s = 0.0
-                    self._launch_gate_log_confirmed_uid = None
-                    self._launch_gate_log_baseline = None
-        except Exception:
-            pass
-        try:
-            st = self.user_states.get(uid_s, {})
-            if isinstance(st, dict):
-                st["multiscope_log_recovered"] = False
-                st["multiscope_log_recover_retry_after"] = 0.0
-        except Exception:
-            pass
-        self._sync_global_launch_timer(ts)
-        if self.launch_wait_for_log_mode:
-            self._log_launch_gate_debug(
-                f"set:{uid_s}",
-                f"set gate uid={uid_s} min_delay={max(0.0, float(min_delay)):.1f}s",
-                min_interval_s=0.0,
-            )
-
-    def _mark_user_log_confirmed(self, uid: str) -> None:
-        uid_s = str(uid)
-        try:
-            with self._launch_tracking_lock:
-                if self._launch_gate_uid != uid_s:
-                    return
-                if self._launch_gate_log_confirmed_uid == uid_s:
-                    return
-                gate_started = float(self._launch_gate_started_at or 0.0)
-                baseline = dict(self._launch_gate_log_baseline or {})
-        except Exception:
-            return
-
-        if not self._user_has_strict_log_match(uid_s, baseline=baseline, gate_started=gate_started):
-            return
-
-        marked = False
-        try:
-            with self._launch_tracking_lock:
-                if self._launch_gate_uid == uid_s and self._launch_gate_log_confirmed_uid != uid_s:
-                    self._launch_gate_log_confirmed_uid = uid_s
-                    marked = True
-        except Exception:
-            pass
-        if marked:
-            self._log_launch_gate_debug(
-                f"confirm:{uid_s}",
-                f"uid={uid_s} strict log confirmed",
-                min_interval_s=0.0,
-            )
-
-    def _log_launch_gate_debug(self, key: str, message: str, *, min_interval_s: float = 1.0) -> None:
-        key_s = str(key or "")
-        try:
-            now = float(time.time())
-        except Exception:
-            now = 0.0
-
-        try:
-            last_key = str(getattr(self, "_launch_gate_debug_last_key", "") or "")
-            last_ts = float(getattr(self, "_launch_gate_debug_last_ts", 0.0) or 0.0)
-        except Exception:
-            last_key = ""
-            last_ts = 0.0
-
-        try:
-            gate_s = max(0.0, float(min_interval_s))
-        except Exception:
-            gate_s = 0.0
-
-        if key_s and last_key == key_s and gate_s > 0 and (now - last_ts) < gate_s:
-            return
-
-        try:
-            self._launch_gate_debug_last_key = key_s
-            self._launch_gate_debug_last_ts = now
-        except Exception:
-            pass
-
-        try:
-            self._log(f"[LaunchGate] {message}")
-        except Exception:
-            pass
-
-    def _user_has_strict_log_match(
-        self,
-        uid: str,
-        *,
-        baseline: Optional[dict] = None,
-        gate_started: Optional[float] = None,
-    ) -> bool:
-        matched, _status = self._strict_log_observation(
-            uid,
-            baseline=baseline,
-            gate_started=gate_started,
-        )
-        return matched
-
-    def _strict_log_observation(
-        self,
-        uid: str,
-        *,
-        baseline: Optional[dict] = None,
-        gate_started: Optional[float] = None,
-    ) -> tuple[bool, str]:
-        try:
-            st = self.user_states.get(str(uid), {}) or {}
-            info = st.get("user_info", {}) if isinstance(st, dict) else {}
-            if not isinstance(info, dict):
-                info = {}
-            uname = str(info.get("username", "") or "").strip().lower()
-            if not uname:
-                return False, "conclusively_missing"
-            started = float(gate_started or 0.0)
-            lookup = find_log_match(uname, not_before=(started - 15.0) if started > 0 else None)
-            match = lookup.match
-            if match is None:
-                return False, str(lookup.status)
-
-            baseline = baseline if isinstance(baseline, dict) else None
-            if baseline:
-                base_generation = str(baseline.get("generation_id") or "")
-                if base_generation and base_generation == match.generation_id:
-                    return False, "conclusively_missing"
-            if started > 0:
-                valid = float(match.session_started_at) >= (started - 15.0)
-                return valid, "matched" if valid else "conclusively_missing"
-            return True, "matched"
-        except Exception:
-            return False, "unhealthy"
-
-    def _is_user_live(self, uid: str) -> bool:
-        try:
-            pids = list(self.manager.process_tracker.user_processes.get(str(uid), []) or [])
-        except Exception:
-            pids = []
-        for pid in pids:
-            try:
-                if self.process_mgr.verify_process_active(pid):
-                    return True
-            except Exception:
-                continue
-        return False
-
-    def _is_launch_gate_ready(
-        self,
-        *,
-        now: Optional[float] = None,
-        strict_log_matches: Optional[dict] = None,
-        live_by_uid: Optional[dict] = None,
-    ) -> bool:
-        if not self.launch_wait_for_log_mode:
-            return True
-
-        try:
-            with self._launch_tracking_lock:
-                gate_uid = self._launch_gate_uid
-                gate_started = float(self._launch_gate_started_at or 0.0)
-                gate_min = float(self._launch_gate_min_delay_s or 0.0)
-                gate_confirmed = (self._launch_gate_log_confirmed_uid == self._launch_gate_uid)
-                gate_baseline = dict(self._launch_gate_log_baseline or {})
-        except Exception:
-            gate_uid = None
-            gate_started = 0.0
-            gate_min = 0.0
-            gate_confirmed = False
-            gate_baseline = {}
-
-        if not gate_uid:
-            return True
-
-        ts = time.time() if now is None else float(now)
-        elapsed = max(0.0, ts - gate_started)
-
-        st = self.user_states.get(gate_uid, {}) if isinstance(self.user_states, dict) else {}
-        info = st.get("user_info", {}) if isinstance(st, dict) else {}
-        if not isinstance(info, dict):
-            info = {}
-        if (not st) or bool(info.get("bad", False) or info.get("cap", False) or info.get("disabled", False)):
-            self._log_launch_gate_debug(
-                f"open:invalid:{gate_uid}",
-                f"open uid={gate_uid} reason=state_invalid_or_flagged",
-                min_interval_s=0.0,
-            )
-            self._clear_launch_gate(gate_uid)
-            return True
-
-        # The configured spacing is unconditional.  A process which exits or
-        # has not been registered yet may fail open for log verification only
-        # after the launch-delay window has elapsed.
-        if elapsed < max(0.0, gate_min):
-            remain = max(0.0, gate_min - elapsed)
-            self._log_launch_gate_debug(
-                f"wait:min_delay:{gate_uid}:{int(remain)}",
-                f"wait uid={gate_uid} reason=min_delay elapsed={elapsed:.1f}s remain={remain:.1f}s",
-                min_interval_s=1.0,
-            )
-            return False
-
-        live = None
-        if isinstance(live_by_uid, dict):
-            try:
-                live = bool(live_by_uid.get(gate_uid, False))
-            except Exception:
-                live = None
-        if live is None:
-            live = self._is_user_live(gate_uid)
-        if not live:
-            # Don't deadlock launches if the "latest launched" process died before log confirmation.
-            self._log_launch_gate_debug(
-                f"open:not_live:{gate_uid}",
-                f"open uid={gate_uid} reason=not_live",
-                min_interval_s=0.0,
-            )
-            self._clear_launch_gate(gate_uid)
-            return True
-
-        if gate_confirmed:
-            self._log_launch_gate_debug(
-                f"open:confirmed:{gate_uid}",
-                f"open uid={gate_uid} reason=confirmed",
-                min_interval_s=0.0,
-            )
-            self._clear_launch_gate(gate_uid)
-            return True
-
-        # Hard failsafe: never let the gate block beyond preconnect_grace.
-        try:
-            grace_s = float(getattr(self, "preconnect_grace", 0) or 0)
-        except Exception:
-            grace_s = 0.0
-        if grace_s > 0 and elapsed >= grace_s:
-            self._log_launch_gate_debug(
-                f"open:failsafe:{gate_uid}",
-                f"open uid={gate_uid} reason=preconnect_grace elapsed={elapsed:.1f}s grace={grace_s:.1f}s",
-                min_interval_s=0.0,
-            )
-            self._clear_launch_gate(gate_uid)
-            return True
-
-        seen, observation_status = self._strict_log_observation(
-            gate_uid,
-            baseline=gate_baseline,
-            gate_started=gate_started,
-        )
-
-        if not seen and observation_status in {"pending", "unhealthy"}:
-            self._log_launch_gate_debug(
-                f"open:reader_{observation_status}:{gate_uid}",
-                f"open uid={gate_uid} reason=reader_{observation_status}",
-                min_interval_s=0.0,
-            )
-            self._clear_launch_gate(gate_uid)
-            return True
-
-        if bool(seen):
-            self._log_launch_gate_debug(
-                f"open:strict_seen:{gate_uid}",
-                f"open uid={gate_uid} reason=strict_log_match elapsed={elapsed:.1f}s",
-                min_interval_s=0.0,
-            )
-            self._clear_launch_gate(gate_uid)
-            return True
-
-        grace_text = f"{grace_s:.1f}s" if grace_s > 0 else "off"
-        self._log_launch_gate_debug(
-            f"wait:strict_missing:{gate_uid}:{int(elapsed)}",
-            f"wait uid={gate_uid} reason=strict_log_missing elapsed={elapsed:.1f}s grace={grace_text}",
-            min_interval_s=1.0,
-        )
-        return False
-
-    def _wait_for_launch_gate_ready(self) -> bool:
-        if not self.launch_wait_for_log_mode:
-            return True
-        if self._is_launch_gate_ready():
-            return True
-        wait_started = time.time()
-        self._log_launch_gate_debug(
-            "wait_loop:start",
-            "blocking launch until latest launched user is confirmed in logs",
-            min_interval_s=0.0,
-        )
-        while self.running and not self._stop_event.is_set():
-            if self._is_launch_gate_ready():
-                waited = max(0.0, time.time() - wait_started)
-                self._log_launch_gate_debug(
-                    f"wait_loop:release:{int(waited)}",
-                    f"release after {waited:.1f}s",
-                    min_interval_s=0.0,
-                )
-                return True
-            if self._stop_event.wait(0.1):
-                break
-        self._log_launch_gate_debug(
-            "wait_loop:stop",
-            "aborted while waiting because worker stopped",
-            min_interval_s=0.0,
-        )
-        return False
-
-    def _maybe_trigger_msedge_kill_for_user(self, uid: str, *, strict_log_seen: bool) -> None:
-        if not strict_log_seen:
-            return
-        if not bool(getattr(self, "msedgewebview2_limiter_enabled", True)):
-            return
-        should_kill = False
-        uid_s = str(uid)
-        try:
-            with self._launch_tracking_lock:
-                if self._latest_launch_pending_uid == uid_s:
-                    self._latest_launch_pending_uid = None
-                    should_kill = True
-        except Exception:
-            should_kill = False
-
-        if not should_kill:
-            return
-        try:
-            limit_msedgewebview2_processes(threshold=1, kill_all=True)
-        except Exception:
-            pass
-
-    def _maybe_recover_multiscope_user_log(self, uid: str, *, strict_log_seen: bool) -> None:
-        uid_s = str(uid or "").strip()
-        if not uid_s:
-            return
-
-        st = self.user_states.get(uid_s, {})
-        if not isinstance(st, dict):
-            return
-
-        if not strict_log_seen:
-            st["multiscope_log_recovered"] = False
-            st["multiscope_log_recover_retry_after"] = 0.0
-            return
-
-        if bool(st.get("multiscope_log_recovered", False)):
-            return
-
-        try:
-            now_t = float(time.time())
-        except Exception:
-            now_t = 0.0
-        try:
-            retry_after = float(st.get("multiscope_log_recover_retry_after", 0.0) or 0.0)
-        except Exception:
-            retry_after = 0.0
-        if retry_after > 0.0 and now_t < retry_after:
-            return
-
-        ms = getattr(self, "ms", None)
-        async_fn = getattr(ms, "recover_user_log_tracking_async", None)
-        sync_fn = getattr(ms, "recover_user_log_tracking", None)
-        if not callable(async_fn) and not callable(sync_fn):
-            return
-
-        try:
-            st["multiscope_log_recover_retry_after"] = now_t + 1.5
-        except Exception:
-            pass
-
-        ok = False
-        try:
-            process_created_at = 0.0
-            tracker = getattr(getattr(self, "manager", None), "process_tracker", None)
-            if tracker is not None:
-                for pid in (tracker.user_processes.get(uid_s, []) or []):
-                    try:
-                        created_at = float(tracker.creation_timestamps.get(pid, 0.0) or 0.0)
-                    except Exception:
-                        created_at = 0.0
-                    if created_at <= 0.0:
-                        try:
-                            import psutil
-                            created_at = float(psutil.Process(int(pid)).create_time())
-                        except Exception:
-                            created_at = 0.0
-                    if created_at > process_created_at:
-                        process_created_at = created_at
-            fn = async_fn if callable(async_fn) else sync_fn
-            ok = bool(
-                fn(
-                    uid_s,
-                    process_created_at=process_created_at if process_created_at > 0.0 else None,
-                )
-            )
-        except Exception:
-            ok = False
-
-        if ok:
-            st["multiscope_log_recovered"] = True
-            st["multiscope_log_recover_retry_after"] = 0.0
-
-    def _all_live_users_in_menu_false(
-        self,
-        *,
-        live_by_uid: Optional[dict],
-        multiscope_rows: Optional[list],
-        strict_log_matches: Optional[dict] = None,
-    ) -> bool:
-        if not isinstance(live_by_uid, dict):
-            return False
-        live_uids = {str(uid) for uid, is_live in live_by_uid.items() if bool(is_live)}
-        if not live_uids:
-            return False
-        if not isinstance(multiscope_rows, list) or not multiscope_rows:
-            return False
-
-        in_menu_by_uid: Dict[str, Optional[bool]] = {}
-        for row in multiscope_rows:
-            if not isinstance(row, dict):
-                continue
-            users = row.get("users", [])
-            if not isinstance(users, (list, tuple, set)):
-                continue
-            row_menu_by_uid = row.get("in_menu_by_uid")
-            if not isinstance(row_menu_by_uid, dict):
-                row_menu_by_uid = {}
-            for uid in users:
-                uid_s = str(uid or "").strip()
-                if uid_s and uid_s in row_menu_by_uid:
-                    value = row_menu_by_uid.get(uid_s, None)
-                    in_menu_by_uid[uid_s] = None if value is None else bool(value)
-
-        strict_by_uid = None
-        if isinstance(strict_log_matches, dict):
-            strict_by_uid = {}
-            for uid, seen in strict_log_matches.items():
-                uid_s = str(uid or "").strip()
-                if uid_s:
-                    strict_by_uid[uid_s] = bool(seen)
-
-        for uid_s in live_uids:
-            # A reconnecting session is still "unknown" until its username is
-            # seen in the current Roblox logs again.
-            if strict_by_uid is not None and strict_by_uid.get(uid_s, False) is not True:
-                return False
-            if in_menu_by_uid.get(uid_s, None) is not False:
-                return False
-        return True
-
-    def _drive_msedge_kill_timed_loop(
-        self,
-        *,
-        live_by_uid: Optional[dict],
-        multiscope_rows: Optional[list],
-        strict_log_matches: Optional[dict] = None,
-        now: Optional[float] = None,
-    ) -> None:
-        if not bool(getattr(self, "msedgewebview2_limiter_enabled", True)):
-            self._msedge_timed_loop_active = False
-            self._msedge_timed_loop_next_at = 0.0
-            return
-
-        try:
-            ts = time.time() if now is None else float(now)
-        except Exception:
-            ts = time.time()
-
-        launched_all_configured = False
-        eligible_uids: List[str] = []
-        if isinstance(self.user_states, dict) and self.user_states:
-            for uid, st in self.user_states.items():
-                _st = st if isinstance(st, dict) else {}
-                info = _st.get("user_info", {}) if isinstance(_st, dict) else {}
-                if not isinstance(info, dict):
-                    info = {}
-                if bool(info.get("disabled", False) or info.get("bad", False) or info.get("cap", False)):
-                    continue
-                eligible_uids.append(str(uid))
-
-        if eligible_uids:
-            launched_all_configured = True
-            live_map = live_by_uid if isinstance(live_by_uid, dict) else {}
-            for uid_s in eligible_uids:
-                if not bool(live_map.get(uid_s, False)):
-                    launched_all_configured = False
-                    break
-
-        all_in_menu_false = self._all_live_users_in_menu_false(
-            live_by_uid=live_by_uid,
-            multiscope_rows=multiscope_rows,
-            strict_log_matches=strict_log_matches,
-        )
-
-        should_run = bool(launched_all_configured and all_in_menu_false)
-        if not should_run:
-            self._msedge_timed_loop_active = False
-            self._msedge_timed_loop_next_at = 0.0
-            return
-
-        if not bool(self._msedge_timed_loop_active):
-            self._msedge_timed_loop_active = True
-            self._msedge_timed_loop_next_at = 0.0
-
-        try:
-            next_at = float(getattr(self, "_msedge_timed_loop_next_at", 0.0) or 0.0)
-        except Exception:
-            next_at = 0.0
-        if ts < next_at:
-            return
-
-        try:
-            limit_msedgewebview2_processes(threshold=1, kill_all=True)
-        except Exception:
-            pass
-
-        try:
-            interval = max(0.25, float(getattr(self, "_msedge_timed_loop_interval_s", 2.0) or 2.0))
-        except Exception:
-            interval = 2.0
-        self._msedge_timed_loop_next_at = ts + interval
-
-    def _is_log_disconnect_payload(self, payload: str) -> bool:
-        p = str(payload or "").strip().lower()
-        if not p:
-            return False
-        if p.startswith("reason="):
-            return True
-        return p in ("connection lost", "detected in log")
-
-    def _is_in_menu_none_disconnect_payload(self, payload: str) -> bool:
-        p = str(payload or "").strip().lower()
-        if not p:
-            return False
-        return p.startswith("in_menu_none_timeout")
-
-    def _handle_user_log_match(self, uid: str) -> None:
-        st = self.user_states.get(uid, {})
-        # A username match does not prove that the next session will stay connected.
-        # Keep the shared counter across retries when log disconnects are counted.
-        if not bool(getattr(self, "log_disconnect_increments_cap", False)):
-            st["log_miss_streak"] = 0
-        st["log_generation_baseline"] = ""
-        self._mark_user_log_confirmed(uid)
-        self._maybe_recover_multiscope_user_log(uid, strict_log_seen=True)
-        self._maybe_trigger_msedge_kill_for_user(uid, strict_log_seen=True)
-
-    def _handle_multiscope_disconnect(self, uid: str, payload: str) -> None:
-        payload_text = str(payload or "")
-        info = self.manager.settings.get(uid, {}) or {}
-        uname = info.get("username", uid)
-        st = self.user_states.get(uid)
-        if not isinstance(st, dict):
-            return
-
-        is_log_disconnect = self._is_log_disconnect_payload(payload_text)
-        cap_source = ""
-        count_enabled = False
-        if is_log_disconnect:
-            mark_launch_last_once(st)
-            cap_source = "log disconnect"
-            count_enabled = bool(getattr(self, "log_disconnect_increments_cap", False))
-        elif self._is_in_menu_none_disconnect_payload(payload_text):
-            cap_source = "in_menu_none"
-            count_enabled = bool(getattr(self, "in_menu_none_increments_cap", True))
-
-        cap_triggered = bool(info.get("cap", False))
-        if cap_source and not cap_triggered:
-            cap_limit = int(getattr(self, "cap_counter_limit", 3) or 3)
-            streak, counted, reached_limit = increment_cap_counter(
-                st,
-                enabled=count_enabled,
-                limit=cap_limit,
-            )
-            if reached_limit:
-                cap_triggered = True
-                self._log(f"[CAP] {uname} {cap_source} {streak}/{cap_limit}; marking CAP.")
-                try:
-                    self.cfg_manager.mark_cap_flag(uid, True)
-                except Exception:
-                    pass
-                info["cap"] = True
-                st.setdefault("user_info", {})["cap"] = True
-                self.active_pool.discard(uid)
-                self.spare_pool.discard(uid)
-            elif counted:
-                self._log(f"[CAP] {uname} {cap_source} {streak}/{cap_limit}; retrying.")
-            elif not is_log_disconnect:
-                self._log(
-                    f"[CAP] {uname} in-menu-none counting disabled; "
-                    "recycling without increasing the CAP counter."
-                )
-
-        skip_reconnect = bool(info.get("skip_reconnect_on_log_disconnect", False)) and is_log_disconnect
-        if skip_reconnect:
-            self._log(
-                f"[Disconnect] {uname} - {payload_text}; auto-reconnect disabled for this account."
-            )
-        elif cap_triggered:
-            cap_limit = int(getattr(self, "cap_counter_limit", 3) or 3)
-            self._log(
-                f"[Disconnect] {uname} - {payload_text}; "
-                f"CAP counter reached ({cap_limit}/{cap_limit})."
-            )
-        else:
-            self._log(f"[Disconnect] {uname} - {payload_text}; restarting now.")
-        try:
-            self.kill_user_processes(uid)
-        except Exception:
-            pass
-        st["skip_reconnect_on_disconnect"] = skip_reconnect
-        st["requires_restart"] = not (skip_reconnect or cap_triggered)
-        st["inactive_since"] = None
-        st["status"] = "Offline"
-
-    def _handle_user_menu_exit(self, uid: str, payload: str) -> None:
-        if not bool(getattr(self, "log_disconnect_increments_cap", False)):
-            return
-        st = self.user_states.get(uid)
-        if not isinstance(st, dict):
-            return
-        tracker = self.manager.process_tracker
-        pids = tracker.user_processes.get(uid, ())
-        if not pids:
-            return
-        try:
-            menu_ts = float(payload)
-            process_created_at = max(
-                float(tracker.creation_timestamps.get(pid, 0.0) or 0.0)
-                for pid in pids
-            )
-        except (TypeError, ValueError, OverflowError):
-            return
-        # Reject events from an earlier session that arrive after a relaunch.
-        if not (0.0 < menu_ts < float("inf")) or process_created_at <= 0.0:
-            return
-        if menu_ts < process_created_at - 0.5:
-            return
-        previous_counter = st.get("log_miss_streak", 0)
-        st["log_miss_streak"] = 0
-        if previous_counter:
-            uname = (st.get("user_info") or {}).get("username", uid)
-            self._log(f"[CAP] {uname} exited main menu; counter reset.")
-
-    def export_state(self) -> dict:
-        """
-        Snapshot enough in-memory state to allow a later Pause -> Resume without
-        losing PID<->user mappings, pool/handoff state, and log scan offsets.
-        """
-        state: dict = {"version": 1, "ts": time.time()}
-
-        try:
-            state["user_states"] = copy.deepcopy(getattr(self, "user_states", {}) or {})
-        except Exception:
-            state["user_states"] = {}
-
-        try:
-            state["timing_trackers"] = dict(getattr(self, "timing_trackers", {}) or {})
-        except Exception:
-            state["timing_trackers"] = {}
-
-        try:
-            state["active_pool"] = list(getattr(self, "active_pool", set()) or [])
-        except Exception:
-            state["active_pool"] = []
-
-        try:
-            state["spare_pool"] = list(getattr(self, "spare_pool", set()) or [])
-        except Exception:
-            state["spare_pool"] = []
-
-        try:
-            state["active_pool_order"] = list(getattr(self, "active_pool_order", []) or [])
-        except Exception:
-            state["active_pool_order"] = []
-
-        try:
-            state["spare_pool_order"] = list(getattr(self, "spare_pool_order", []) or [])
-        except Exception:
-            state["spare_pool_order"] = []
-
-        try:
-            state["handoff_for"] = dict(getattr(self, "handoff_for", {}) or {})
-        except Exception:
-            state["handoff_for"] = {}
-
-        try:
-            state["recent_handoffs"] = dict(getattr(self, "_recent_handoffs", {}) or {})
-        except Exception:
-            state["recent_handoffs"] = {}
-
-        try:
-            state["skip_until_by_user"] = dict(getattr(self, "_skip_until_by_user", {}) or {})
-        except Exception:
-            state["skip_until_by_user"] = {}
-
-        try:
-            state["restart_cursor"] = int(getattr(self, "_restart_cursor", 0) or 0)
-        except Exception:
-            state["restart_cursor"] = 0
-
-        try:
-            state["last_launch"] = dict(getattr(self, "last_launch", {}) or {})
-        except Exception:
-            state["last_launch"] = {}
-
-        try:
-            state["last_global_launch_at"] = self._last_recorded_launch_at()
-        except Exception:
-            state["last_global_launch_at"] = 0.0
-
-        try:
-            with self._antiafk_action_lock:
-                state["antiafk_last_touch_by_uid"] = dict(self._antiafk_last_action_by_uid)
-        except Exception:
-            state["antiafk_last_touch_by_uid"] = {}
-
-        try:
-            state["spares_mode"] = bool(getattr(self, "spares_mode", False))
-        except Exception:
-            state["spares_mode"] = False
-
-        try:
-            state["spares_fraction"] = f"{int(getattr(self, '_spares_num', 1))}/{int(getattr(self, '_spares_den', 2))}"
-        except Exception:
-            state["spares_fraction"] = "1/2"
-
-        try:
-            tracker = getattr(getattr(self, "manager", None), "process_tracker", None)
-            if tracker is not None:
-                state["process_tracker"] = {
-                    "user_processes": {
-                        str(uid): list(pids)
-                        for uid, pids in dict(getattr(tracker, "user_processes", {}) or {}).items()
-                    },
-                    "process_owners": dict(getattr(tracker, "process_owners", {}) or {}),
-                    "creation_timestamps": dict(getattr(tracker, "creation_timestamps", {}) or {}),
-                    "user_server": dict(getattr(tracker, "user_server", {}) or {}),
-                    "pid_grace_until": dict(getattr(tracker, "pid_grace_until", {}) or {}),
-                    "protection_period": int(getattr(tracker, "protection_period", 60) or 60),
-                    "server_owner": dict(getattr(tracker, "server_owner", {}) or {}),
-                    "user_ps_code": dict(getattr(tracker, "user_ps_code", {}) or {}),
-                    "user_ps_place": dict(getattr(tracker, "user_ps_place", {}) or {}),
-                    "reserved_servers": dict(getattr(tracker, "reserved_servers", {}) or {}),
-                    "skip_until_by_user": dict(getattr(tracker, "skip_until_by_user", {}) or {}),
-                    "share_to_link": dict(getattr(tracker, "share_to_link", {}) or {}),
-                }
-            else:
-                state["process_tracker"] = {}
-        except Exception:
-            state["process_tracker"] = {}
-
-        try:
-            ms = getattr(self, "ms", None)
-            if ms:
-                try:
-                    state["multiscope_rows"] = ms.snapshot()
-                except Exception:
-                    state["multiscope_rows"] = []
-                try:
-                    exporter = getattr(ms, 'pause_and_export_state', ms.export_state)
-                    state["multiscope_state"] = exporter()
-                except Exception:
-                    state["multiscope_state"] = {}
-            else:
-                state["multiscope_rows"] = []
-                state["multiscope_state"] = {}
-        except Exception:
-            state["multiscope_rows"] = []
-            state["multiscope_state"] = {}
-
-        # If the RPC export failed (e.g. multiscope process was busy), synthesize a minimal
-        # import_state payload from the last snapshot so UI values don't reset on resume.
-        try:
-            ms_state = state.get("multiscope_state") or {}
-            rows = state.get("multiscope_rows") or []
-            if (not ms_state) and isinstance(rows, list) and rows:
-                now = time.time()
-                scopes: dict = {}
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    key = str(row.get("server_key") or row.get("server") or "").strip()
-                    if not key:
-                        continue
-                    users_raw = row.get("users") or []
-                    if not isinstance(users_raw, (list, tuple, set)):
-                        users_raw = []
-                    biome = str(row.get("last_biome", row.get("biome", "")) or "").strip()
-                    merchant = str(row.get("last_merchant", row.get("merchant", "")) or "").strip()
-                    in_menu = row.get("in_menu", None)
-                    in_menu_by_uid = row.get("in_menu_by_uid")
-                    if not isinstance(in_menu_by_uid, dict):
-                        in_menu_by_uid = {}
-                    last_menu_ts_by_uid = row.get("last_menu_ts_by_uid")
-                    if not isinstance(last_menu_ts_by_uid, dict):
-                        last_menu_ts_by_uid = {}
-
-                    # Try to preserve ages if present (snapshot provides seconds-since).
-                    try:
-                        b_age = row.get("biome_age", None)
-                        b_age = None if b_age is None else int(b_age)
-                    except Exception:
-                        b_age = None
-                    try:
-                        m_age = row.get("merchant_age", None)
-                        m_age = None if m_age is None else int(m_age)
-                    except Exception:
-                        m_age = None
-
-                    try:
-                        events = int(row.get("events", 0) or 0)
-                    except Exception:
-                        events = 0
-
-                    scopes[key] = {
-                        "key": key,
-                        "users": [str(u) for u in users_raw if str(u).strip()],
-                        "last_biome": biome,
-                        "last_biome_ts": (now - b_age) if b_age is not None else 0.0,
-                        "last_merchant": merchant,
-                        "last_merchant_ts": (now - m_age) if m_age is not None else 0.0,
-                        "in_menu": in_menu,
-                        "last_menu_ts": now if in_menu is not None else 0.0,
-                        "in_menu_by_uid": {
-                            str(uid): (None if value is None else bool(value))
-                            for uid, value in in_menu_by_uid.items()
-                            if str(uid).strip()
-                        },
-                        "last_menu_ts_by_uid": {
-                            str(uid): float(last_menu_ts_by_uid.get(str(uid), 0.0) or 0.0)
-                            for uid in in_menu_by_uid
-                            if str(uid).strip()
-                        },
-                        "events": events,
-                    }
-
-                if scopes:
-                    state["multiscope_state"] = {"version": 2, "ts": now, "scopes": scopes, "cursors": {}}
-        except Exception:
-            pass
-
-        return state
-
-    def _restore_process_tracker_snapshot(self, snapshot: dict) -> None:
-        if not self.manager or not hasattr(self.manager, "process_tracker"):
-            return
-        if not isinstance(snapshot, dict) or not snapshot:
-            return
-
-        try:
-            from collections import defaultdict
-
-            t = self.manager.process_tracker
-
-            saved_creation_times: dict[int, float] = {}
-            for pid, ts in (snapshot.get("creation_timestamps") or {}).items():
-                try:
-                    saved_creation_times[int(pid)] = float(ts)
-                except Exception:
-                    continue
-
-            import psutil
-
-            def _validate_saved_pid(pid: int) -> Optional[float]:
-                """Reject dead/reused PIDs before exposing a restored mapping."""
-                try:
-                    proc = psutil.Process(int(pid))
-                    if str(proc.name()).lower() != "robloxplayerbeta.exe":
-                        return None
-                    actual_created = float(proc.create_time())
-                    expected_created = float(saved_creation_times.get(int(pid), 0.0) or 0.0)
-                    if expected_created > 0.0 and abs(actual_created - expected_created) > 0.01:
-                        return None
-                    return actual_created
-                except Exception:
-                    return None
-
-            user_processes = defaultdict(list)
-            proc_owners: dict[int, str] = {}
-            cts: dict[int, float] = {}
-            rejected = 0
-
-            for uid, raw_pids in (snapshot.get("user_processes") or {}).items():
-                if uid is None:
-                    continue
-                uid_s = str(uid)
-                pids = raw_pids if isinstance(raw_pids, (list, tuple, set)) else [raw_pids]
-                for raw_pid in pids:
-                    try:
-                        pid = int(raw_pid)
-                    except Exception:
-                        rejected += 1
-                        continue
-                    actual_created = _validate_saved_pid(pid)
-                    if actual_created is None:
-                        rejected += 1
-                        continue
-                    if pid not in user_processes[uid_s]:
-                        user_processes[uid_s].append(pid)
-                    proc_owners[pid] = uid_s
-                    cts[pid] = actual_created
-
-            # Older/partial snapshots can contain an owner entry without the
-            # matching per-user list. Recover that record after the same PID
-            # identity validation instead of silently dropping it.
-            for raw_pid, raw_uid in (snapshot.get("process_owners") or {}).items():
-                try:
-                    pid = int(raw_pid)
-                    uid_s = str(raw_uid)
-                except Exception:
-                    continue
-                if pid in proc_owners:
-                    continue
-                actual_created = _validate_saved_pid(pid)
-                if actual_created is None:
-                    rejected += 1
-                    continue
-                user_processes[uid_s].append(pid)
-                proc_owners[pid] = uid_s
-                cts[pid] = actual_created
-
-            t.user_processes = user_processes
-            t.process_owners = proc_owners
-            t.creation_timestamps = cts
-            try:
-                self._log(
-                    f"[Resume] restored {len(proc_owners)} live PID mapping(s)"
-                    + (f"; rejected {rejected} stale mapping(s)" if rejected else "")
-                )
-            except Exception:
-                pass
-
-            t.user_server = {str(uid): str(lbl) for uid, lbl in (snapshot.get("user_server") or {}).items() if uid is not None}
-            t.pid_grace_until = {str(uid): float(ts) for uid, ts in (snapshot.get("pid_grace_until") or {}).items() if uid is not None}
-
-            try:
-                t.protection_period = int(snapshot.get("protection_period", getattr(t, "protection_period", 60)))
-            except Exception:
-                pass
-
-            t.server_owner = {str(uid): str(owner) for uid, owner in (snapshot.get("server_owner") or {}).items() if uid is not None}
-            t.user_ps_code = {str(uid): str(code) for uid, code in (snapshot.get("user_ps_code") or {}).items() if uid is not None}
-            t.user_ps_place = {str(uid): str(place) for uid, place in (snapshot.get("user_ps_place") or {}).items() if uid is not None}
-
-            t.reserved_servers = dict(snapshot.get("reserved_servers") or {})
-            t.skip_until_by_user = {str(uid): float(ts) for uid, ts in (snapshot.get("skip_until_by_user") or {}).items() if uid is not None}
-            t.share_to_link = dict(snapshot.get("share_to_link") or {})
-
-            try:
-                t.initialization_mode = False
-            except Exception:
-                pass
-        except Exception:
-            return
-
-    def _publish_restored_process_snapshot(self) -> None:
-        """Publish validated resume data before log/MultiScope reconciliation."""
-        if not self.manager or not self.process_mgr:
-            return
-
-        tracker = getattr(self.manager, "process_tracker", None)
-        if tracker is None:
-            return
-
-        now = time.time()
-        try:
-            kill_timeout = float(self.manager.timeout_monitor.kill_timeout)
-        except Exception:
-            kill_timeout = 0.0
-
-        status: dict[str, dict] = {}
-        proc_info: dict[int, dict] = {}
-        for uid, st in list((self.user_states or {}).items()):
-            uid_s = str(uid)
-            state = st if isinstance(st, dict) else {}
-            info = state.get("user_info", {}) if isinstance(state, dict) else {}
-            if not isinstance(info, dict):
-                info = {}
-
-            live: list[int] = []
-            for raw_pid in list((tracker.user_processes or {}).get(uid_s, []) or []):
-                try:
-                    pid = int(raw_pid)
-                    if not self.process_mgr.verify_process_active(pid):
-                        continue
-                except Exception:
-                    continue
-                live.append(pid)
-                try:
-                    created_at = float((tracker.creation_timestamps or {}).get(pid, now) or now)
-                except Exception:
-                    created_at = now
-                proc_info[pid] = {
-                    "user_id": uid_s,
-                    "created": datetime.fromtimestamp(created_at).strftime("%H:%M:%S"),
-                }
-
-            is_bad = bool(info.get("bad", False))
-            is_cap = bool(info.get("cap", False))
-            is_disabled = bool(info.get("disabled", False))
-            if is_bad or is_cap or is_disabled:
-                display_status = "Disabled" if is_disabled else ("CAP" if is_cap else "Bad")
-                visible_pids: list[int] = []
-                needs_restart = False
-            elif live:
-                saved_status = str(state.get("status", "") or "")
-                display_status = saved_status if saved_status.startswith("Standby") else "Active"
-                visible_pids = live
-                needs_restart = False
-            else:
-                display_status = "Offline"
-                visible_pids = []
-                needs_restart = bool(state.get("requires_restart", False))
-
-            ttl = []
-            for pid in visible_pids:
-                try:
-                    created_at = float((tracker.creation_timestamps or {}).get(pid, now) or now)
-                    ttl.append(max(0, int(kill_timeout - (now - created_at))))
-                except Exception:
-                    ttl.append(0)
-
-            status[uid_s] = {
-                "status": display_status,
-                "pids": visible_pids,
-                "needs_restart": needs_restart,
-                "last_active": state.get("last_active", 0),
-                "inactive_since": state.get("inactive_since"),
-                "ttl": ttl,
-                "server": (tracker.user_server or {}).get(uid_s, ""),
-                "ps_link": "",
-                "server_owner": (tracker.server_owner or {}).get(uid_s, ""),
-                "antiafk_last_action_at": self._get_antiafk_last_action_at(uid_s),
-            }
-
-        self.status_signal.emit(status)
-        self.process_signal.emit(proc_info)
-        try:
-            self._log(
-                f"[Resume] published {len(proc_info)} validated PID(s) before log reconciliation"
-            )
-        except Exception:
-            pass
-
-    def _apply_resume_state(self, resume_state: dict) -> None:
-        if not isinstance(resume_state, dict) or not resume_state:
-            return
-        if not self.manager:
-            return
-
-        valid_uids = set(getattr(self.manager, "settings", {}) or {})
-        now = time.time()
-
-        snap_antiafk = resume_state.get("antiafk_last_touch_by_uid")
-        if not isinstance(snap_antiafk, dict):
-            snap_antiafk = resume_state.get("antiafk_last_action_by_uid")
-        if isinstance(snap_antiafk, dict):
-            restored_antiafk: Dict[str, float] = {}
-            for uid, ts in snap_antiafk.items():
-                uid_s = str(uid)
-                if uid_s not in valid_uids:
-                    continue
-                try:
-                    ts_f = min(float(ts), now)
-                except Exception:
-                    continue
-                if ts_f > 0.0:
-                    restored_antiafk[uid_s] = ts_f
-            try:
-                with self._antiafk_action_lock:
-                    self._antiafk_last_action_by_uid.update(restored_antiafk)
-            except Exception:
-                pass
-
-        snap_states = resume_state.get("user_states") or {}
-        if isinstance(snap_states, dict) and getattr(self, "user_states", None):
-            for uid, snap in snap_states.items():
-                uid_s = str(uid)
-                if uid_s not in self.user_states or not isinstance(snap, dict):
-                    continue
-                st = self.user_states[uid_s]
-                for k in (
-                    "last_active",
-                    "inactive_since",
-                    "requires_restart",
-                    "status",
-                    "last_launch",
-                    "log_miss_streak",
-                    LAUNCH_LAST_ONCE_STATE_KEY,
-                ):
-                    if k in snap:
-                        st[k] = snap.get(k)
-                try:
-                    info = self.manager.settings.get(uid_s, {})
-                    st["user_info"] = info if isinstance(info, dict) else {}
-                except Exception:
-                    pass
-
-        snap_tt = resume_state.get("timing_trackers") or {}
-        if isinstance(snap_tt, dict):
-            if not getattr(self, "timing_trackers", None):
-                self.timing_trackers = {}
-            for k, v in snap_tt.items():
-                try:
-                    self.timing_trackers[str(k)] = float(v)
-                except Exception:
-                    continue
-
-        snap_skip = resume_state.get("skip_until_by_user") or {}
-        if isinstance(snap_skip, dict):
-            self._skip_until_by_user = {
-                str(uid): float(ts) for uid, ts in snap_skip.items() if str(uid) in valid_uids
-            }
-
-        snap_recent = resume_state.get("recent_handoffs") or {}
-        if isinstance(snap_recent, dict):
-            self._recent_handoffs = {
-                str(uid): float(exp)
-                for uid, exp in snap_recent.items()
-                if str(uid) in valid_uids and float(exp) > now
-            }
-
-        try:
-            self._restart_cursor = int(resume_state.get("restart_cursor", self._restart_cursor))
-        except Exception:
-            pass
-
-        snap_ll = resume_state.get("last_launch") or {}
-        if isinstance(snap_ll, dict):
-            self.last_launch = {str(uid): float(ts) for uid, ts in snap_ll.items() if str(uid) in valid_uids}
-
-        try:
-            restored_global_launch = float(resume_state.get("last_global_launch_at", 0) or 0)
-        except Exception:
-            restored_global_launch = 0.0
-        try:
-            latest_launch = max(restored_global_launch, self._last_recorded_launch_at())
-            if latest_launch > 0:
-                self._sync_global_launch_timer(latest_launch)
-        except Exception:
-            pass
-
-        snap_active = resume_state.get("active_pool")
-        snap_spare = resume_state.get("spare_pool")
-        if isinstance(snap_active, (list, tuple, set)):
-            self.active_pool = {str(uid) for uid in snap_active if str(uid) in valid_uids}
-        if isinstance(snap_spare, (list, tuple, set)):
-            self.spare_pool = {str(uid) for uid in snap_spare if str(uid) in valid_uids}
-        snap_active_order = resume_state.get("active_pool_order")
-        snap_spare_order = resume_state.get("spare_pool_order")
-        if isinstance(snap_active_order, (list, tuple)):
-            self.active_pool_order = [
-                str(uid) for uid in snap_active_order
-                if str(uid) in valid_uids and str(uid) in self.active_pool
-            ]
-        if isinstance(snap_spare_order, (list, tuple)):
-            self.spare_pool_order = [
-                str(uid) for uid in snap_spare_order
-                if str(uid) in valid_uids and str(uid) in self.spare_pool
-            ]
-        try:
-            missing_active = [uid for uid in self.active_pool if uid not in set(self.active_pool_order)]
-            self.active_pool_order.extend(
-                sort_user_ids_by_launch_priority(
-                    missing_active,
-                    lambda u: (self.user_states.get(str(u), {}) or {}).get("user_info", {}),
-                )
-            )
-            missing_spare = [uid for uid in self.spare_pool if uid not in set(self.spare_pool_order)]
-            self.spare_pool_order.extend(
-                sort_user_ids_by_launch_priority(
-                    missing_spare,
-                    lambda u: (self.user_states.get(str(u), {}) or {}).get("user_info", {}),
-                )
-            )
-        except Exception:
-            pass
-
-        snap_handoff = resume_state.get("handoff_for") or {}
-        if isinstance(snap_handoff, dict):
-            self.handoff_for = {
-                str(d): str(s)
-                for d, s in snap_handoff.items()
-                if str(d) in valid_uids and str(s) in valid_uids
-            }
-
-        try:
-            overlap = set(self.active_pool) & set(self.spare_pool)
-            if overlap:
-                self.spare_pool -= overlap
-        except Exception:
-            pass
-
-        try:
-            for uid, st in list(self.user_states.items()):
-                uid_s = str(uid)
-                if uid_s not in valid_uids or not isinstance(st, dict):
-                    continue
-                info = st.get("user_info", {}) if isinstance(st, dict) else {}
-                if not isinstance(info, dict):
-                    info = {}
-                if bool(info.get("bad", False) or info.get("cap", False) or info.get("disabled", False)):
-                    continue
-                status_s = str(st.get("status", "") or "").strip().lower()
-                if status_s in ("initializing", "restarting") and not self._is_user_live(uid_s):
-                    st["requires_restart"] = True
-                    st["inactive_since"] = None
-                    st["status"] = "Offline"
-        except Exception:
-            pass
-
-        self._boot_phase = False
-
-    # -------------- utilities -----------------
-    def _log(self, msg: str):
-        self.log_signal.emit(msg)
-
-    def _log_multiscope(self, msg: str):
-        self.multiscope_log_signal.emit(str(msg))
-
-    def submit_action(self, action_name: str, *args, **kwargs) -> bool:
-        try:
-            self._action_queue.put((str(action_name or ""), args, kwargs or {}))
-            return True
-        except Exception:
-            return False
-
-    def _drain_action_queue(self, max_actions: int = 8) -> None:
-        for _ in range(max(1, int(max_actions or 1))):
-            try:
-                action_name, args, kwargs = self._action_queue.get_nowait()
-            except queue.Empty:
-                break
-            except Exception as e:
-                self._log(f"[WorkerAction] queue error: {e!r}")
-                break
-
-            try:
-                if action_name == "restart_user_session":
-                    self.restart_user_session(*args, **kwargs)
-                elif action_name == "launch_user_session_custom":
-                    self.launch_user_session_custom(*args, **kwargs)
-                elif action_name == "kill_user_processes":
-                    self.kill_user_processes(*args, **kwargs)
-                elif action_name == "kill_all_processes":
-                    self.kill_all_processes(*args, **kwargs)
-                elif action_name == "cleanup_dead_processes":
-                    self.cleanup_dead_processes(*args, **kwargs)
-                else:
-                    self._log(f"[WorkerAction] unknown action: {action_name}")
-            except Exception as e:
-                self._log(f"[WorkerAction] {action_name} failed: {e!r}")
-            finally:
-                try:
-                    self._action_queue.task_done()
-                except Exception:
-                    pass
-
-    @staticmethod
-    def _private_server_code_from_link(link: str) -> str:
-        text = str(link or "")
-        match = re.search(r"privateServerLinkCode=([A-Za-z0-9_-]+)", text)
-        if match:
-            return match.group(1)
-        match = re.search(r"/share\?code=([A-Za-z0-9_-]+)&type=Server", text)
-        return match.group(1) if match else ""
-
-    def _rebuild_account_lookup_indexes(self) -> None:
-        """Build O(1) indexes used by every-user heartbeat lookups."""
-        owners: Dict[str, str] = {}
-        usernames: Dict[str, str] = {}
-        settings = getattr(self.manager, "settings", {}) if self.manager else {}
-        if not isinstance(settings, dict):
-            settings = {}
-        for raw_uid, raw_info in settings.items():
-            uid = str(raw_uid)
-            info = raw_info if isinstance(raw_info, dict) else {}
-            username = str(info.get("username") or "").strip()
-            if username:
-                usernames[username.lower()] = uid
-            code = self._private_server_code_from_link(info.get("private_server_link", ""))
-            if code:
-                owners.setdefault(code, username)
-        self._private_server_owner_by_code = owners
-        self._username_uid_index = usernames
-
-    def _refresh_process_server_context_index(self) -> None:
-        """Index one usable private-server context per live server label."""
-        contexts: Dict[str, Tuple[str, str]] = {}
-        tracker = getattr(self.manager, "process_tracker", None) if self.manager else None
-        if tracker is not None:
-            labels = getattr(tracker, "user_server", {}) or {}
-            codes = getattr(tracker, "user_ps_code", {}) or {}
-            places = getattr(tracker, "user_ps_place", {}) or {}
-            for uid, label in labels.items():
-                code = str(codes.get(uid, "") or "").strip()
-                if label and code:
-                    contexts.setdefault(str(label), (code, str(places.get(uid, "") or "")))
-        self._server_context_by_label = contexts
-
-    def _get_ps_link_for_user_fast(self, uid: str) -> str:
-        uid = str(uid)
-        state = self.user_states.get(uid, {}) if isinstance(self.user_states, dict) else {}
-        state_info = state.get("user_info", {}) if isinstance(state, dict) else {}
-        settings = getattr(self.manager, "settings", {}) if self.manager else {}
-        cfg_info = settings.get(uid, {}) if isinstance(settings, dict) else {}
-        if bool(
-            (isinstance(state_info, dict) and (state_info.get("bad", False) or state_info.get("cap", False)))
-            or (isinstance(cfg_info, dict) and (cfg_info.get("bad", False) or cfg_info.get("cap", False)))
-        ):
-            return ""
-        tracker = self.manager.process_tracker
-        code = str((tracker.user_ps_code or {}).get(uid, "") or "").strip()
-        place = str((tracker.user_ps_place or {}).get(uid, "") or "").strip()
-        if not code:
-            label = str((tracker.user_server or {}).get(uid, "") or "")
-            code, place = self._server_context_by_label.get(label, ("", ""))
-        if not code:
-            return ""
-        place = str(place or self.manager.target_place or "15532962292").strip()
-        return f"https://www.roblox.com/games/{place}/join?privateServerLinkCode={code}"
-
-    def _get_owner_for_user_fast(self, uid: str) -> str:
-        uid = str(uid)
-        tracker = self.manager.process_tracker
-        owner = str((tracker.server_owner or {}).get(uid, "") or "").strip()
-        if owner:
-            return owner
-        code = str((tracker.user_ps_code or {}).get(uid, "") or "").strip()
-        if not code:
-            label = str((tracker.user_server or {}).get(uid, "") or "")
-            match = re.search(r"PS[:\s\u2022-]*([A-Za-z0-9_-]{5,})", label, re.I)
-            code = match.group(1) if match else ""
-        owner = self._private_server_owner_by_code.get(code, "")
-        if owner:
-            return owner
-        info = (getattr(self.manager, "settings", {}) or {}).get(uid, {})
-        return str(info.get("username", "") if isinstance(info, dict) else "").strip()
-
-    def _snapshot_active_tracked_processes(self) -> Dict[str, Tuple[int, ...]]:
-        """Verify each tracked PID at most once during a manager heartbeat."""
-        active: Dict[str, Tuple[int, ...]] = {}
-        verified: Dict[int, bool] = {}
-        tracker = getattr(self.manager, "process_tracker", None) if self.manager else None
-        user_processes = getattr(tracker, "user_processes", {}) if tracker is not None else {}
-        for raw_uid, raw_pids in list((user_processes or {}).items()):
-            live: List[int] = []
-            for raw_pid in list(raw_pids or []):
-                try:
-                    pid = int(raw_pid)
-                except Exception:
-                    continue
-                is_active = verified.get(pid)
-                if is_active is None:
-                    try:
-                        is_active = bool(self.process_mgr.verify_process_active(pid))
-                    except Exception:
-                        is_active = False
-                    verified[pid] = is_active
-                if is_active:
-                    live.append(pid)
-            if live:
-                active[str(raw_uid)] = tuple(live)
-        self._active_pids_by_uid = active
-        return active
-
-    # -------------- pools ---------------------
-    def _recompute_pools(self):
-        previous_pool_state = (
-            tuple(getattr(self, "active_pool_order", []) or []),
-            tuple(getattr(self, "spare_pool_order", []) or []),
-            frozenset(getattr(self, "active_pool", set()) or set()),
-            frozenset(getattr(self, "spare_pool", set()) or set()),
-        )
-
-        # Prefer live user_states (reflects in-memory flag/disabled flips immediately)
-        if getattr(self, "user_states", None):
-            source_items = [
-                (uid, st.get("user_info", {}))
-                for uid, st in self.user_states.items()
-            ]
-        else:
-            # Fallback during very early init
-            source_items = list(self.manager.settings.items())
-
-        total_users = len(source_items)
-        flagged_count = sum(1 for _uid, info in source_items if info.get("bad", False) or info.get("cap", False))
-        disabled_count = sum(1 for _uid, info in source_items if info.get("disabled", False))
-
-        good_sorted = [
-            str(uid)
-            for uid, info in sort_user_items_by_launch_priority(source_items)
-            if isinstance(info, dict)
-            and not (info.get("bad", False) or info.get("cap", False))
-            and not info.get("disabled", False)
-        ]
-
-        if self.spares_mode:
-            n = len(good_sorted)
-            # ceil(n * num/den) without importing math
-            target_active = max(1, (n * self._spares_num + self._spares_den - 1) // self._spares_den)
-        else:
-            target_active = len(good_sorted)
-
-        self.active_pool_order = list(good_sorted[:target_active])
-        self.spare_pool_order = list(good_sorted[target_active:])
-        self.active_pool = set(self.active_pool_order)
-        self.spare_pool  = set(self.spare_pool_order)
-
-        current_pool_state = (
-            tuple(self.active_pool_order),
-            tuple(self.spare_pool_order),
-            frozenset(self.active_pool),
-            frozenset(self.spare_pool),
-        )
-        log_signature = (
-            bool(self.spares_mode),
-            current_pool_state,
-            int(total_users),
-            int(flagged_count),
-            int(disabled_count),
-        )
-        if (
-            current_pool_state != previous_pool_state
-            or log_signature != getattr(self, "_last_pool_log_signature", None)
-        ):
-            self._last_pool_log_signature = log_signature
-            self._log(
-                f"Pools set - spares_mode={self.spares_mode} active={len(self.active_pool)} "
-                f"spare={len(self.spare_pool)} total={total_users} flagged={flagged_count} disabled={disabled_count}"
-            )
-
-
-    def _eligible_spares(self):
-        now = time.time()
-        ordered_spares = [uid for uid in getattr(self, "spare_pool_order", []) if uid in self.spare_pool]
-        missing_spares = [uid for uid in self.spare_pool if uid not in set(ordered_spares)]
-        ordered_spares.extend(
-            sort_user_ids_by_launch_priority(
-                missing_spares,
-                lambda u: (self.user_states.get(str(u), {}) or {}).get("user_info", {}),
-            )
-        )
-        ordered_spares = [
-            uid
-            for _idx, uid in sorted(
-                enumerate(ordered_spares),
-                key=lambda pair: launch_queue_sort_key(
-                    pair[1],
-                    (self.user_states.get(str(pair[1]), {}) or {}).get("user_info", {}),
-                    self.user_states.get(str(pair[1]), {}) or {},
-                    pair[0],
-                ),
-            )
-        ]
-        for uid in ordered_spares:
-            st = self.user_states.get(uid)
-            # Skip if flagged in live state OR in settings (covers recent flips + reloads)
-            is_bad_live = bool(st and st.get("user_info", {}).get("bad", False))
-            is_cap_live = bool(st and st.get("user_info", {}).get("cap", False))
-            is_bad_cfg  = bool(self.manager.settings.get(uid, {}).get("bad", False))
-            is_cap_cfg  = bool(self.manager.settings.get(uid, {}).get("cap", False))
-            is_disabled_live = bool(st and st.get("user_info", {}).get("disabled", False))
-            is_disabled_cfg  = bool(self.manager.settings.get(uid, {}).get("disabled", False))
-            if is_bad_live or is_cap_live or is_bad_cfg or is_cap_cfg or is_disabled_live or is_disabled_cfg:
-                continue
-
-            cached_live = getattr(self, "_active_pids_by_uid", None)
-            if isinstance(cached_live, dict):
-                live = list(cached_live.get(uid, ()))
-            else:
-                live = [
-                    pid for pid in self.manager.process_tracker.user_processes.get(uid, [])
-                    if self.process_mgr.verify_process_active(pid)
-                ]
-            if live:
-                continue
-
-            if now - st.get("last_launch", 0) < self.manager.timeouts["launch_delay"]:
-                continue
-
-            yield uid
-    
-    def _pick_spare_for(self, target_owner: str, target_code: str) -> str | None:
-        """
-        Return a spare uid, *preferring* the one that OWNS the target server.
-        Ownership is determined by users.json private_server_linkCode -> uid.
-        Falls back to any eligible spare if the owner is unavailable.
-        """
-        target_owner = (target_owner or "").strip().lower()
-        target_code  = (target_code  or "").strip()
-
-        elig = list(self._eligible_spares())
-        if not elig:
-            return None
-
-        # Resolve owner UID by code first, then by username
-        owner_uid = None
-        if target_code:
-            owner_name = self._private_server_owner_by_code.get(target_code, "")
-            owner_uid = self._username_uid_index.get(owner_name.lower()) if owner_name else None
-        if not owner_uid and target_owner:
-            owner_uid = self._username_uid_index.get(target_owner)
-
-        owners, others = [], []
-        for uid in elig:
-            info  = users_cfg.get(uid, {}) if isinstance(users_cfg, dict) else {}
-            uname = (info.get("username") or "").strip().lower()
-            code  = _code_from_link((info.get("private_server_link") or "").strip())
-
-            if (owner_uid and uid == owner_uid) or \
-            (target_owner and uname == target_owner) or \
-            (target_code and code == target_code):
-                owners.append(uid)
-            else:
-                others.append(uid)
-
-        return (owners[0] if owners else (others[0] if others else None))
-
-    def _compute_server_label_gui(self, info: dict) -> str:
-        """
-        Compute the exact server label the launcher will use:
-        - Private server => first 10 chars of resolved linkCode
-        - Public => 'Public:<placeId>'
-        Prefer the launcher's helper if it exists; else resolve here.
-        """
-        cookie = (info or {}).get("cookie", "")
-        # If the launcher exposes a canonical helper, use it (best case)
-        if hasattr(self.launcher, "compute_server_label"):
-            try:
-                return self.launcher.compute_server_label(info or {}, cookie)
-            except Exception:
-                pass
-
-        # Fallback: local resolve, matching launcher's behavior
-        ps_link = (info or {}).get("private_server_link", "")
-        place   = (info or {}).get("place", "") or str(self.manager.target_place)
-
-        place_id, code, link_type = self.launcher._extract_private_server_info(ps_link, cookie=None)
-        if link_type == "share" and code:
-            rp, rc = self.launcher._convert_share_link(code, cookie)
-            if rp and rc:
-                place_id, code, link_type = rp, rc, "resolved"
-
-        target_place = str(place_id or place or self.manager.target_place)
-        return (f"{(code or '')[:10]}" if code else f"Public:{target_place}")
-
-    @staticmethod
-    def _is_disconnected_like_server_label(label: str) -> bool:
-        u = str(label or "").strip().upper()
-        return u.startswith("DISCONNECTED") or u.startswith("OFFLINE")
-
-    def _restore_live_user_server_label(self, uid: str, info: Optional[dict] = None) -> str:
-        """
-        Repair stale tracker labels after a reconnect. MultiScope treats
-        DISCONNECTED/OFFLINE as authoritative and will drop log tracking, so if
-        a live Roblox PID exists we rebuild the launch label from tracker cache
-        (preferred) or from launch settings.
-        """
-        tracker = getattr(self.manager, "process_tracker", None)
-        if tracker is None:
-            return ""
-
-        uid_s = str(uid)
-        try:
-            current = str((tracker.user_server or {}).get(uid_s, "") or "").strip()
-        except Exception:
-            current = ""
-        if current and current.upper() != "UNKNOWN" and not self._is_disconnected_like_server_label(current):
-            return current
-
-        info_dict = info if isinstance(info, dict) else {}
-        label = ""
-
-        try:
-            code = str((getattr(tracker, "user_ps_code", {}) or {}).get(uid_s, "") or "").strip()
-        except Exception:
-            code = ""
-        try:
-            place = str((getattr(tracker, "user_ps_place", {}) or {}).get(uid_s, "") or "").strip()
-        except Exception:
-            place = ""
-
-        if code:
-            label = code[:10]
-        elif place:
-            label = f"Public:{place}"
-        else:
-            try:
-                label = str(self._compute_server_label_gui(info_dict) or "").strip()
-            except Exception:
-                label = ""
-
-        if not label or self._is_disconnected_like_server_label(label):
-            return current
-
-        try:
-            tracker.user_server[uid_s] = label
-        except Exception:
-            return current
-
-        if current != label:
-            try:
-                uname = str(info_dict.get("username", uid_s) or uid_s)
-            except Exception:
-                uname = uid_s
-            try:
-                self._log(f"[ServerLabel] Restored {uname} server label: {current or 'empty'} -> {label}")
-            except Exception:
-                pass
-
-        return label
-
-    def _normal_launch_conflict(self, uid: str, info: dict) -> tuple[bool, str, str]:
-        """
-        Preflight: would a *normal* launch for this user collide with a server already active
-        or currently reserved by someone else (e.g., a handoff pre-join)?
-        Returns (True/False, server_label, conflicting_uid_or_empty).
-        """
-        server_label = self._compute_server_label_gui(info)
-        is_public = server_label.startswith("Public:")
-
-        # 1) Live occupant check
-        if not is_public:
-            for other_uid, other_label in (self.manager.process_tracker.user_server or {}).items():
-                if other_uid == uid or not other_label:
-                    continue
-                if other_label == server_label:
-                    return True, server_label, other_uid
-
-        # 2) Reservation check (blocks races during handoffs)
-        rs = getattr(self.manager.process_tracker, "reserved_servers", {})
-        r  = rs.get(server_label)
-        if r and r.get("by") != uid and r.get("exp", 0) > time.time():
-            return True, server_label, (r.get("by") or "")
-
-        # 3) Owner-based fallback (same PS under a different label variant)
-        ps_link = (info or {}).get("private_server_link", "")
-        # When label is public we pass empty code; when private we pass the short code (label itself).
-        owner = self.launcher._find_ps_owner_username(ps_link, "" if server_label.startswith("Public:") else server_label)
-        if owner:
-            owner_lc = owner.strip().lower()
-            for other_uid, _ in (self.manager.process_tracker.user_server or {}).items():
-                if other_uid == uid:
-                    continue
-                o_name = (self.manager.settings.get(other_uid, {}).get("username") or "").strip().lower()
-                if o_name and o_name == owner_lc:
-                    return True, server_label, other_uid
-
-        return False, server_label, ""
-
-    # -------------- handoff -------------------
-    def _launch_spare_into_donors_server(self, donor_uid: str, donor_info: dict) -> bool:
-        """
-        Launch a spare to pre-join donor's exact server.
-        Preference: pick a spare that owns that server.
-        Also reserves the server so normal launches won't collide during the race.
-        """
-        # Determine donor's live place+code (authoritative if captured at launch)
-        donor_live_code  = self.manager.process_tracker.user_ps_code.get(donor_uid, "")
-        donor_live_place = self.manager.process_tracker.user_ps_place.get(donor_uid, "") \
-                        or donor_info.get("place", "") \
-                        or str(self.manager.target_place)
-
-        # Owner (from tracker, already resolved by launcher)
-        donor_owner = (self.manager.process_tracker.server_owner.get(donor_uid, "") or "").strip()
-
-        # Pick a spare (prefer real owner, else any eligible)
-        spare_uid = self._pick_spare_for(donor_owner, donor_live_code)
-        if not spare_uid:
-            return False
-
-        # Build override to force joining donor's exact server
-        spare_info = self.user_states[spare_uid]["user_info"]
-        override   = dict(spare_info)
-        override["allow_shared_server"] = True  # handoff exception: joining donor’s live server
-
-        # Double-check disk flags
-        users_cfg = self.cfg_manager.peek_users() or {}
-        if users_cfg.get(spare_uid, {}).get("bad", False) or users_cfg.get(spare_uid, {}).get("cap", False):
-            self._log(f"Skip spare {spare_uid}: marked flagged in users.json")
-            return False
-
-        if donor_live_code:
-            override["private_server_link"] = (
-                f"https://www.roblox.com/games/{donor_live_place}/_/join"
-                f"?privateServerLinkCode={donor_live_code}"
-            )
-            override["place"] = str(donor_live_place)
-            server_label = donor_live_code[:10]
-        else:
-            override["private_server_link"] = ""
-            override["place"] = str(donor_live_place)
-            server_label = f"Public:{donor_live_place}"
-
-        if not self._wait_for_launch_slot_ready(f"handoff spare uid={spare_uid}"):
-            return False
-
-        # Reserve this server while the spare is spinning up
-        self._reserve_server(server_label, spare_uid, "handoff")
-
-        cookie = override.get("cookie", "")
-        launch_started = time.time()
-        log_baseline = self._capture_user_log_baseline(spare_uid)
-        consume_launch_last_once(self.user_states.get(spare_uid, {}))
-        ok = self.launcher.start_game_session(spare_uid, cookie, override)
-        if ok:
-            self.handoff_for[donor_uid] = spare_uid
-            now2 = time.time()
-            self.user_states[spare_uid]["last_launch"] = now2
-            self._register_successful_launch(spare_uid, launch_started, log_baseline=log_baseline)
-            self._log(
-                f"Spare {spare_uid} pre-joined {donor_uid}'s server"
-                + (f" (owner-pref: {donor_owner})" if donor_owner else "")
-            )
-            if self.ms:
-                self.ms.begin_handoff(donor_uid, spare_uid)
-            return True
-
-        # If failed, drop the reservation immediately
-        try:
-            rs = getattr(self.manager.process_tracker, "reserved_servers", {})
-            meta = rs.get(server_label)
-            if meta and meta.get("by") == spare_uid:
-                rs.pop(server_label, None)
-        except Exception:
-            pass
-        return False
-
-
-    def _complete_handoff(self, donor_uid: str, spare_uid: str):
-        """Swap pools once donor is down and spare is up."""
-        if donor_uid in self.active_pool:
-            self.active_pool.remove(donor_uid)
-            self.spare_pool.add(donor_uid)
-        if spare_uid in self.spare_pool:
-            self.spare_pool.remove(spare_uid)
-            self.active_pool.add(spare_uid)
-        try:
-            self.active_pool_order = [u for u in getattr(self, "active_pool_order", []) if u != donor_uid and u in self.active_pool]
-            self.spare_pool_order = [u for u in getattr(self, "spare_pool_order", []) if u != spare_uid and u in self.spare_pool]
-            if spare_uid in self.active_pool and spare_uid not in self.active_pool_order:
-                self.active_pool_order.append(spare_uid)
-            if donor_uid in self.spare_pool and donor_uid not in self.spare_pool_order:
-                self.spare_pool_order.append(donor_uid)
-        except Exception:
-            pass
-        self.handoff_for.pop(donor_uid, None)
-        st = self.user_states.get(donor_uid, {})
-        if st:
-            st["requires_restart"] = False
-            st["inactive_since"] = None
-            st["status"] = "Standby"
-        self._log(f"Completed handoff: {spare_uid} replaced {donor_uid}")
-
-        # Multiscope: tell engine donor is done
-        if self.ms:
-            self.ms.complete_handoff(donor_uid)
-        # NEW: protect the new active user for a short window so dedupe never snipes it
-        self._recent_handoffs[spare_uid] = time.time() + self.handoff_grace
-        
-
-
-    # -------------- manager init --------------
-    def _apply_multiscope_webhook_settings(self, cfg: dict) -> None:
-        if not self.ms or not isinstance(cfg, dict):
-            return
-        ms_cfg = cfg.get("multiscope") or {}
-        if not isinstance(ms_cfg, dict):
-            ms_cfg = {}
-        misc_cfg = cfg.get("misc") or {}
-        if not isinstance(misc_cfg, dict):
-            misc_cfg = {}
-        ocr_cfg = cfg.get("ocr") or {}
-        if not isinstance(ocr_cfg, dict):
-            ocr_cfg = {}
-        cap_watchdog_cfg = normalize_cap_watchdog_settings(cfg.get("cap_watchdog"))
-        self.ms.configure_webhooks(
-            biome_webhooks=cfg.get("webhooks", []),
-            event_webhooks=cfg.get("event_webhooks", []),
-            disabled_log_events=[
-                event_id_for_filter(spec)
-                for spec in _candidate_ocr_filters_from_cfg(ocr_cfg)
-                if bool(ocr_cfg.get("enabled", False)) and bool(spec.get("enabled", True))
-                and str(spec.get("behavior") or "") == "event" and event_id_for_filter(spec)
-            ],
-            merchant_hook=ms_cfg.get("merchant_webhook", ""),
-            enable_jester=ms_cfg.get("enable_jester", True),
-            enable_mari=ms_cfg.get("enable_mari", True),
-            enable_rin=ms_cfg.get("enable_rin", True),
-            jester_ping=ms_cfg.get("jester_ping", ""),
-            mari_ping=ms_cfg.get("mari_ping", ""),
-            rin_ping=ms_cfg.get("rin_ping", ""),
-            merchant_detection_mode=ms_cfg.get("merchant_detection_mode", "asset_id"),
-            disable_log_based_merchant_detection=_should_disable_log_based_merchant_detection(cfg),
-            merchant_rate_limit=float(ms_cfg.get("merchant_rate_limit", 15)),
-            biome_min_interval=float(ms_cfg.get("biome_min_interval", 2)),
-            skip_webhook_unknown_context=bool(
-                misc_cfg.get(
-                    "skip_webhook_unknown_context",
-                    ocr_cfg.get("skip_webhook_unknown_context", False),
-                )
-            ),
-            in_menu_none_timeout_seconds=cap_watchdog_cfg["in_menu_none_timeout_seconds"],
-        )
-
-        try:
-            from dev_only.runtime import runtime_settings
-            self.ms.configure_development(runtime_settings(cfg))
-        except ImportError:
-            pass
-        bes_cfg = cfg.get("bes") or {}
-        event_holds = bes_cfg.get("event_holds") or {}
-        self.ms.configure_bes_event_holds(event_holds if bes_cfg.get("enabled") else {})
-
-    def refresh_multiscope_settings(self, cfg: dict) -> None:
-        try:
-            self._apply_multiscope_webhook_settings(cfg)
-        except Exception:
-            pass
-
-    def _sync_multiscope_user_list(
-        self,
-        active_pids_by_uid: Optional[Dict[str, Sequence[int]]] = None,
-        *,
-        force: bool = False,
-    ) -> None:
-        if not self.ms or not isinstance(getattr(self, "user_states", None), dict):
-            return
-        try:
-            settings = getattr(self.manager, "settings", {}) if self.manager else {}
-            if not isinstance(settings, dict):
-                settings = {}
-            eligible_uids = {
-                str(uid) for uid, info in settings.items()
-                if str(uid) in self.user_states and isinstance(info, dict)
-                and not any(info.get(flag, False) for flag in ("disabled", "bad", "cap"))
-            }
-            if active_pids_by_uid is None:
-                cached = getattr(self, "_active_pids_by_uid", None)
-                if isinstance(cached, dict):
-                    active_pids_by_uid = cached
-                else:
-                    tracker = getattr(self.manager, "process_tracker", None) if self.manager else None
-                    active_pids_by_uid = getattr(tracker, "user_processes", {}) if tracker else {}
-            # Keep a short post-exit grace for final buffered log lines while
-            # excluding the hundreds of configured users that have no process.
-            now_mono = time.monotonic()
-            grace = getattr(self, "_multiscope_user_grace_until", None)
-            if not isinstance(grace, dict):
-                grace = {}
-                self._multiscope_user_grace_until = grace
-            live_uids = {
-                str(uid)
-                for uid, pids in (active_pids_by_uid or {}).items()
-                if pids and str(uid) in eligible_uids
-            }
-            for uid in live_uids:
-                grace[uid] = now_mono + 6.0
-            for uid, expires_at in list(grace.items()):
-                if uid not in eligible_uids or (uid not in live_uids and float(expires_at) <= now_mono):
-                    grace.pop(uid, None)
-            user_ids = sorted(grace)
-            self._multiscope_synced_user_ids = tuple(user_ids)
-            usernames_by_uid: dict[str, str] = {}
-            cookies_by_uid: dict[str, str] = {}
-            for uid in user_ids:
-                info = settings.get(uid, {})
-                if not isinstance(info, dict):
-                    info = {}
-                usernames_by_uid[uid] = str(info.get("username") or "")
-                cookies_by_uid[uid] = str(info.get("cookie") or "")
-            sync_signature = tuple(
-                sorted((uid, usernames_by_uid.get(uid, ""), cookies_by_uid.get(uid, "")) for uid in user_ids)
-            )
-            if not force and getattr(self, "_last_multiscope_user_sync_signature", None) == sync_signature:
-                return
-            try:
-                accepted = self.ms.update_users(
-                    user_ids,
-                    usernames_by_uid=usernames_by_uid,
-                    cookies_by_uid=cookies_by_uid,
-                )
-            except TypeError:
-                accepted = self.ms.update_users(user_ids)
-            # A failed enqueue must not suppress every later attempt to sync
-            # this same roster. Older in-process engines return None on success.
-            if accepted is not False:
-                self._last_multiscope_user_sync_signature = sync_signature
-        except Exception:
-            pass
-
-    def _report_multiscope_runtime(self, status: dict, rows: list, *, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and now < getattr(self, "_next_multiscope_report_at", 0.0):
-            return
-        self._next_multiscope_report_at = now + 5.0
-        try:
-            from multiscope_diagnostics import runtime_report, write_report
-            report = runtime_report(
-                saved_users=self.cfg_manager.peek_users(), manager_users=self.manager.settings,
-                user_states=self.user_states, active_pids=self._active_pids_by_uid,
-                status=status, requested_users=self._multiscope_synced_user_ids, rows=rows,
-                reader=self.ms.reader_diagnostics(),
-            )
-            signal = getattr(self, 'multiscope_diagnostics_signal', None)
-            if signal is not None:
-                signal.emit(report)
-            write_report(self.cfg_manager.config_dir, "multiscope_runtime.json", report)
-        except Exception as exc:
-            self._log(f"[Multiscope] Runtime report failed: {exc!r}")
-
-    def initialize_manager(self) -> bool:
-        try:
-            resume_state = getattr(self, "_resume_state", None) or None
-
-            self.manager = RobloxManager(config_manager=self.cfg_manager)
-            if resume_state:
-                try:
-                    self._restore_process_tracker_snapshot(resume_state.get("process_tracker") or {})
-                except Exception:
-                    pass
-            self.manager.timeout_monitor.start()
-
-            self.restart_threshold = self.manager.timeouts["offline"]
-            self.initial_delay     = self.manager.timeouts["initial_delay"]
-
-            self.process_mgr = ProcessManager(self.manager.excluded_pid)
-            self.launcher = GameLauncher(
-                self.manager.target_place,
-                self.process_mgr,
-                self.manager.auth_handler,
-                self.manager.process_tracker,
-                self.manager.config_manager,
-                launch_delay=self.manager.timeouts["launch_delay"],
-                initial_delay=self.manager.timeouts["initial_delay"],
-                log_fn=self._log,   # <-- add this
-            )
-            
-
-
-            now = time.time()
-            while not self.manager.timeout_monitor.msg_q.empty():
-                self.log_signal.emit(self.manager.timeout_monitor.msg_q.get_nowait())
-
-            self.user_states = {
-                uid: {
-                    "last_active"    : now,
-                    "inactive_since" : None,
-                    "user_info"      : info,
-                    "requires_restart": False,
-                    "status"         : "Initializing"
-                } for uid, info in self.manager.settings.items()
-            }
-            self._rebuild_account_lookup_indexes()
-            try:
-                self._users_runtime_signature_seen = self.cfg_manager.get_users_runtime_signature()
-            except Exception:
-                self._users_runtime_signature_seen = None
-            self.timing_trackers = {'window': 0, 'cleanup': 0, 'relaunch': 0}
-
-            # Restore and publish process ownership before starting the cold
-            # MultiScope child. Dashboard/PID visibility must not wait for log
-            # discovery, cursor imports, or webhook initialization.
-            cfg = self.cfg_manager.load_settings() or {}
-            self.apply_new_settings(cfg)
-            if resume_state:
-                try:
-                    self._apply_resume_state(resume_state)
-                    self._publish_restored_process_snapshot()
-                except Exception as e:
-                    self._log(f"[Resume] early process publication failed: {e!r}")
-
-            # ───────────── Multiscope: run out-of-process ─────────────
-            from multiscope_process import MultiScopeProcessProxy
-
-            def _get_username(uid: str) -> str:
-                info = self.manager.settings.get(uid, {})
-                return str(info.get("username", ""))
-
-            def _get_ps_link(uid: str) -> str:
-                return self._get_ps_link_for_user_fast(uid)
-                # Hide link if this account is currently flagged
-                st = self.user_states.get(uid, {}) if hasattr(self, "user_states") else {}
-                is_flagged = bool(
-                    st.get("user_info", {}).get("bad", False)
-                    or st.get("user_info", {}).get("cap", False)
-                    or self.manager.settings.get(uid, {}).get("bad", False)
-                    or self.manager.settings.get(uid, {}).get("cap", False)
-                )
-                if is_flagged:
-                    return ""
-
-                # 1) Prefer the live code/place captured at launch for THIS uid
-                code  = (self.manager.process_tracker.user_ps_code or {}).get(uid, "")  # e.g., ABCDEFGH
-                place = (self.manager.process_tracker.user_ps_place or {}).get(uid, "") # e.g., "15532962292"
-
-                # 2) If missing, try to borrow from any teammate currently on the same server label
-                if not code:
-                    my_label = self.manager.process_tracker.user_server.get(uid, "")
-                    if my_label:
-                        for other_uid, other_label in (self.manager.process_tracker.user_server or {}).items():
-                            if other_uid == uid:
-                                continue
-                            if other_label == my_label:
-                                oc = (self.manager.process_tracker.user_ps_code or {}).get(other_uid, "")
-                                op = (self.manager.process_tracker.user_ps_place or {}).get(other_uid, "")
-                                if oc:
-                                    code, place = oc, op
-                                    break
-
-                # 3) If we still have no code, there’s no private link to show
-                if not code:
-                    return ""
-
-                # 4) Build a canonical PS join link
-                place = str(place or self.manager.target_place or "15532962292").strip()
-                return f"https://www.roblox.com/games/{place}/join?privateServerLinkCode={code}"
-
-            # Prefer owner from main.py tracker; fallback to users.json by matching PS code
-            def _get_owner_for_ms(uid: str) -> str:
-                return self._get_owner_for_user_fast(uid)
-                # 1) main.py authoritative owner (separate path)
-                owner = self.manager.process_tracker.server_owner.get(uid, "")
-                if owner:
-                    return owner.strip()
-
-                # 2) fallback: derive from users.json via current PS label code
-                import re
-                server_label = self.manager.process_tracker.user_server.get(uid, "")
-                m = re.search(r"PS[:\s•-]*([A-Za-z0-9_-]{5,})", server_label, re.I)
-                label_code = m.group(1) if m else ""
-
-                try:
-                    users_cfg = self.cfg_manager.load_users() or {}
-                except Exception:
-                    users_cfg = {}
-
-                def _code_from_link(link: str) -> str:
-                    if not link:
-                        return ""
-                    m1 = re.search(r'privateServerLinkCode=([A-Za-z0-9_-]+)', link)
-                    if m1:
-                        return m1.group(1)
-                    m2 = re.search(r'/share\?code=([A-Za-z0-9_-]+)&type=Server', link)
-                    if m2:
-                        return m2.group(1)
-                    return ""
-
-                if label_code:
-                    for _uid, info in users_cfg.items():
-                        link = (info.get("private_server_link") or "").strip()
-                        if _code_from_link(link) == label_code:
-                            return (info.get("username") or "").strip()
-
-                # 3) last resort
-                info = self.manager.settings.get(uid, {})
-                return str(info.get("username", "")).strip()
-            
-            def _get_cookie(uid: str) -> str:
-                info = self.manager.settings.get(uid, {}) or {}
-                return str(info.get("cookie") or "")
-
-            # Expose helpers for other workers (OCR, etc.)
-            self.get_ps_link_for_user = _get_ps_link
-            self.get_owner_for_user = _get_owner_for_ms
-            self.get_username_for_user = _get_username
-
-            initial_active = self._snapshot_active_tracked_processes()
-            usernames_by_uid = {uid: _get_username(uid) for uid in initial_active}
-            cookies_by_uid = {uid: _get_cookie(uid) for uid in initial_active}
-
-            self.ms = MultiScopeProcessProxy(
-                usernames_by_uid=usernames_by_uid,
-                cookies_by_uid=cookies_by_uid,
-                stats_path=str(self.cfg_manager.config_dir / "found_stats.json"),
-                log_fn=self._log_multiscope,
-                service_handler=self.development_service_handler,
-                resume_state=(resume_state or {}).get('multiscope_state'),
-            )
-
-
-
-            # Configure consumers before cold log attachment reads existing records.
-            self._apply_multiscope_webhook_settings(cfg)
-            self._sync_multiscope_user_list(initial_active, force=True)
-
-            if resume_state:
-                # The first user update carries the snapshot atomically, so
-                # discovery cannot run ahead of the saved cursor import.
-                self._resume_state = None
-
-            return True
-        except Exception as e:
-            self.log_signal.emit(f"Manager init failed: {e}")
-            return False
-
-
-    def apply_new_settings(self, cfg: dict):
-        if not cfg:
-            return
-        # base timings
-        self.manager.window_limit               = cfg.get("window_limit", 1)
-        t = cfg.get("timeouts", {})
-        self.manager.timeouts["launch_delay"]  = t.get("launch_delay", 4)
-        self.manager.timeouts["offline"]       = t.get("offline", 35)
-        self.manager.timeouts["initial_delay"] = t.get("initial_delay", 4)
-        cap_watchdog_cfg = normalize_cap_watchdog_settings(cfg.get("cap_watchdog"))
-        self.preconnect_grace = cap_watchdog_cfg["missing_username_timeout_seconds"]
-        self.log_inactivity_timeout = cap_watchdog_cfg["in_menu_none_timeout_seconds"]
-        self._preconnect_tracker.grace_seconds = float(self.preconnect_grace)
-        self.missing_username_increments_cap = bool(
-            cap_watchdog_cfg["missing_username_increments_cap"]
-        )
-        self.in_menu_none_increments_cap = bool(
-            cap_watchdog_cfg["in_menu_none_increments_cap"]
-        )
-        self.log_disconnect_increments_cap = bool(
-            cap_watchdog_cfg["log_disconnect_increments_cap"]
-        )
-        self.cap_counter_limit = int(cap_watchdog_cfg["cap_counter_limit"])
-        misc_cfg = cfg.get("misc", {}) or {}
-        if not isinstance(misc_cfg, dict):
-            misc_cfg = {}
-        self.launch_wait_for_log_mode = bool(misc_cfg.get("log_confirmed_launch_mode", False))
-        self.msedgewebview2_limiter_enabled = bool(
-            misc_cfg.get("msedgewebview2_limiter_enabled", True)
-        )
-        if not self.launch_wait_for_log_mode:
-            self._clear_launch_gate()
-        if not self.msedgewebview2_limiter_enabled:
-            self._msedge_timed_loop_active = False
-            self._msedge_timed_loop_next_at = 0.0
-
-        tm = cfg.get("timeout_monitor", {})
-        self.manager.timeout_monitor.kill_enabled  = bool(tm.get("kill_enabled", True))
-        self.manager.timeout_monitor.kill_timeout  = tm.get("kill_timeout", 1740)
-        self.manager.timeout_monitor.poll_interval = tm.get("poll_interval", 10)
-        alerts = cfg.get("alerts", {}) or {}
-        if not isinstance(alerts, dict):
-            alerts = {}
-        self.manager.timeout_monitor.webhook_url = str(
-            alerts.get("webhook_url") or tm.get("webhook_url", "") or ""
-        ).strip()
-        self.manager.timeout_monitor.ping_message = str(
-            alerts.get("blackout_ping") or alerts.get("ping_message") or tm.get("ping_message", "") or ""
-        ).strip()
-
-
-        # spare / handoff
-        self.spares_mode       = cfg.get("spares_mode", False)
-        self.handoff_lead      = t.get("handoff_lead", 25)
-        self.early_join_window = t.get("early_join_window", 90)
-        
-        # NEW: parse "spares_fraction" like "3/4" into ints (fallback to 1/2)
-        frac = str(cfg.get("spares_fraction", "1/2")).strip()
-        try:
-            num_s, den_s = frac.split("/", 1)
-            num, den = int(num_s), int(den_s)
-            if 1 <= num < den <= 10:   # simple sanity guard
-                self._spares_num, self._spares_den = num, den
-            else:
-                self._spares_num, self._spares_den = 1, 2
-        except Exception:
-            self._spares_num, self._spares_den = 1, 2
-
-        self.restart_threshold = self.manager.timeouts["offline"]
-        self.initial_delay     = self.manager.timeouts["initial_delay"]
-        if self.launcher:
-            self.launcher.launch_delay  = self.manager.timeouts["launch_delay"]
-            self.launcher.initial_delay = self.manager.timeouts["initial_delay"]
-
-        # ── Multiscope webhooks (biomes + merchants) ──
-        try:
-            if self.ms:
-                self._apply_multiscope_webhook_settings(cfg)
-        except Exception:
-            pass
-
-        self._recompute_pools()
-
-    def _ramp_up_launches(self):
-        """Launch initial sessions in the background so the main loop (and ms.tick) stays active."""
-        try:
-            # mirror old 'initialization' behavior for any consumers
-            try:
-                self.manager.process_tracker.initialization_mode = True
-            except Exception:
-                pass
-
-            if self.spares_mode:
-                launch_list = [uid for uid in getattr(self, "active_pool_order", []) if uid in self.active_pool]
-                missing_active = [uid for uid in self.active_pool if uid not in set(launch_list)]
-                launch_list.extend(
-                    sort_user_ids_by_launch_priority(
-                        missing_active,
-                        lambda u: self.manager.settings.get(str(u), {}),
-                    )
-                )
-            else:
-                launch_list = [
-                    str(uid)
-                    for uid, _info in sort_user_items_by_launch_priority(self.manager.settings.items())
-                ]
-            total = len(launch_list)
-
-            for i, uid in enumerate(launch_list):
-                if not self.running:
-                    break
-
-                st = self.user_states.get(uid, {})
-                info = st.get("user_info", {})
-                if info.get("disabled", False):
-                    continue
-                if info.get("bad", False) or info.get("cap", False):
-                    continue
-
-                # If this user already has a live process (e.g. after Pause->Resume),
-                # don't launch another instance.
-                try:
-                    live = [
-                        pid for pid in self.manager.process_tracker.user_processes.get(uid, [])
-                        if self.process_mgr.verify_process_active(pid)
-                    ]
-                except Exception:
-                    live = []
-                if live:
-                    continue
-                if not self._wait_for_launch_slot_ready(f"initial ramp uid={uid}"):
-                    break
-
-                cookie = info.get("cookie", "")
-                attempted = False
-                try:
-                    attempted = True
-                    launch_started = time.time()
-                    log_baseline = self._capture_user_log_baseline(uid)
-                    consume_launch_last_once(st)
-                    ok = bool(self.launcher.start_game_session(uid, cookie, info, skip_cleanup=True))
-                    now2 = time.time()
-                    try:
-                        self.user_states[uid]["last_launch"] = now2
-                        if ok:
-                            self.user_states[uid]["inactive_since"] = None
-                            self.user_states[uid]["requires_restart"] = False
-                            self.user_states[uid]["status"] = "Restarting"
-                            self._register_successful_launch(uid, launch_started, log_baseline=log_baseline)
-                        else:
-                            self.user_states[uid]["requires_restart"] = True
-                            if self.user_states[uid].get("status") not in ("Bad", "CAP", "Disabled"):
-                                self.user_states[uid]["status"] = "Offline"
-                    except Exception:
-                        pass
-                except Exception:
-                    attempted = True
-                    try:
-                        now2 = time.time()
-                        self.user_states[uid]["last_launch"] = now2
-                        self.user_states[uid]["requires_restart"] = True
-                        if self.user_states[uid].get("status") not in ("Bad", "CAP", "Disabled"):
-                            self.user_states[uid]["status"] = "Offline"
-                    except Exception:
-                        pass
-
-                # optional: a quick warm tick; main loop is already ticking continuously
-                try:
-                    self._ms_prelaunch_tick()
-                except Exception:
-                    pass
-
-                # Apply initial_delay only BETWEEN attempted launches, so Pause->Resume doesn't
-                # hold initialization_mode for ages when all users are already running.
-                if (not self.launch_wait_for_log_mode) and attempted and i < total - 1:
-                    ticks = max(0, int(self.initial_delay * 10))  # 0.1s steps for responsive stop()
-                    for _ in range(ticks):
-                        if not self.running or self._stop_event.is_set():
-                            break
-                        if self._stop_event.wait(0.1):
-                            break
-                    if not self.running or self._stop_event.is_set():
-                        break
-        except Exception as e:
-            self._log(f"[RampUp] error: {e}")
-        finally:
-            # end boot phase → subsequent launches use launch_delay
-            self._boot_phase = False
-            try:
-                self.manager.process_tracker.initialization_mode = False
-            except Exception:
-                pass
-
-    # -------------- actions -------------------
-    def restart_user_session(self, user_id):
-        user_id = str(user_id)
-        if not self.manager or user_id not in self.user_states:
-            self._log(f"[ManualRestart] skipped uid={user_id}: manager not ready or user missing")
-            return False
-        try:
-            if not self._wait_for_launch_slot_ready(f"manual restart uid={user_id}"):
-                return False
-            self._log(f"[ManualRestart] uid={user_id} closing current Roblox process and relaunching")
-            # cancel in-flight mapping on manual restart
-            self.handoff_for.pop(user_id, None)
-
-            for pid in list(self.manager.process_tracker.user_processes.get(user_id, [])):
-                if self.process_mgr.verify_process_active(pid):
-                    self.process_mgr.terminate_process(pid, self.manager.process_tracker)
-            info = self.user_states[user_id]["user_info"]
-            cookie = info.get("cookie", "") if isinstance(info, dict) else info
-            launch_started = time.time()
-            log_baseline = self._capture_user_log_baseline(user_id)
-            consume_launch_last_once(self.user_states.get(user_id, {}))
-            ok = self.launcher.start_game_session(user_id, cookie, info, skip_cleanup=True)
-            if ok:
-                now2 = time.time()
-                self.user_states[user_id]["inactive_since"] = None
-                self.user_states[user_id]["requires_restart"] = False
-                self.user_states[user_id]["skip_reconnect_on_disconnect"] = False
-                self.user_states[user_id]["status"] = "Restarting"
-                self.user_states[user_id]["last_launch"] = now2
-                self._register_successful_launch(user_id, launch_started, log_baseline=log_baseline)
-                self._log(f"[ManualRestart] uid={user_id} relaunch started successfully")
-            else:
-                self._log(f"[ManualRestart] uid={user_id} relaunch failed; see preceding launch log entries")
-            return ok
-        except Exception as e:
-            self._log(f"[ManualRestart] uid={user_id} failed: {e!r}")
-            return False
-
-    def launch_user_session_custom(self, user_id: str, user_info: dict, *, skip_cleanup: bool = False) -> bool:
-        """
-        Launch a user using an explicit user_info dict (supports per-click overrides like a shared PS link).
-        This does not persist changes back to users.json; it only affects this launch call.
-        """
-        if not self.manager or user_id not in self.user_states:
-            return False
-        try:
-            if not self._wait_for_launch_slot_ready(f"manual launch uid={user_id}"):
-                return False
-            # cancel in-flight mapping on manual launch
-            self.handoff_for.pop(user_id, None)
-
-            # kill any existing instances for this user first
-            for pid in self.manager.process_tracker.user_processes.get(user_id, []):
-                if self.process_mgr.verify_process_active(pid):
-                    self.process_mgr.terminate_process(pid, self.manager.process_tracker)
-
-            info = user_info if isinstance(user_info, dict) else {}
-            cookie = str(info.get("cookie", "") or "")
-            launch_started = time.time()
-            log_baseline = self._capture_user_log_baseline(user_id)
-            consume_launch_last_once(self.user_states.get(user_id, {}))
-            ok = bool(self.launcher.start_game_session(user_id, cookie, info, skip_cleanup=bool(skip_cleanup)))
-            if ok:
-                now2 = time.time()
-                self.user_states[user_id]["inactive_since"] = None
-                self.user_states[user_id]["requires_restart"] = False
-                self.user_states[user_id]["skip_reconnect_on_disconnect"] = False
-                self.user_states[user_id]["status"] = "Restarting"
-                self.user_states[user_id]["last_launch"] = now2
-                self._register_successful_launch(user_id, launch_started, log_baseline=log_baseline)
-            return ok
-        except Exception:
-            return False
-
-    def kill_user_processes(self, user_id: str) -> bool:
-        try:
-            for pid in self.manager.process_tracker.user_processes.get(user_id, []).copy():
-                self.process_mgr.terminate_process(pid, self.manager.process_tracker)
-            return True
-        except Exception:
-            return False
-
-    def kill_all_processes(self):
-        try:
-            return self.process_mgr.terminate_process(None, self.manager.process_tracker)
-        except Exception:
-            return False
-
-    def cleanup_dead_processes(self):
-        try:
-            self.process_mgr.cleanup_dead_processes(self.manager.process_tracker)
-            return True
-        except Exception:
-            return False
-
-    # -------------- thread loop ---------------
-    def run(self):
-        if not self.initialize_manager():
-            return
-        try:
-            self._stop_event.clear()
-        except Exception:
-            pass
-        self.running = True
-        self.ready_signal.emit()
-        # Safety: if spare mode is on but pools haven’t been computed yet, do it now.
-        if self.spares_mode and not self.active_pool:
-            self._recompute_pools()
-
-        # Start launching in the background only for a fresh manager start. A resume
-        # snapshot should continue through the relaunch scheduler so launch_delay is honored.
-        if bool(getattr(self, "_resuming_from_snapshot", False)):
-            self._boot_phase = False
-            try:
-                self.manager.process_tracker.initialization_mode = False
-            except Exception:
-                pass
-            self._log("[RampUp] resume snapshot restored; initial launch ramp skipped")
-        else:
-            self._ramp_thread = threading.Thread(target=self._ramp_up_launches, name="JARAM-RampUp", daemon=True)
-            self._ramp_thread.start()
-
-        while self.running and not self._stop_event.is_set():
-            try:
-                self._drain_action_queue()
-                now = time.time()
-                
-                # ---- Hot reload meaningful account settings ----
-                fresh_map = None
-                try:
-                    users_signature = self.cfg_manager.get_users_runtime_signature()
-                except Exception:
-                    users_signature = None
-                state_users = {
-                    uid: state.get("user_info", {}) for uid, state in self.user_states.items()
-                    if isinstance(state, dict)
-                }
-                # Settings may have been assigned before a previous reload was
-                # interrupted. Reconcile the actual runtime records as well.
-                if (getattr(self, "_users_runtime_signature_seen", None) != users_signature
-                        or state_users != self.manager.settings):
-                    try:
-                        fresh_map = self.cfg_manager.get_users_for_manager() or {}
-                    except Exception as exc:
-                        self._log(f"[Accounts] Could not refresh accounts; retrying next heartbeat: {exc!r}")
-
-                # Only do work if something actually changed
-                if fresh_map is not None and (fresh_map != self.manager.settings or fresh_map != state_users):
-                    old_ids = set(self.manager.settings) | set(self.user_states)
-                    new_ids = set(fresh_map.keys())
-
-                    # Snapshot old flags so we can apply transition behavior (disable/enable, flag flips).
-                    old_flags: dict[str, dict] = {}
-                    try:
-                        for uid in (old_ids & new_ids):
-                            st = self.user_states.get(uid, {})
-                            info0 = st.get("user_info", {}) if isinstance(st, dict) else {}
-                            if isinstance(info0, dict):
-                                old_flags[str(uid)] = {
-                                    "disabled": bool(info0.get("disabled", False)),
-                                    "bad": bool(info0.get("bad", False)),
-                                    "cap": bool(info0.get("cap", False)),
-                                }
-                            else:
-                                old_flags[str(uid)] = {"disabled": False, "bad": False, "cap": False}
-                    except Exception:
-                        old_flags = {}
-
-                    # 1) Remove users that no longer exist
-                    for uid in (old_ids - new_ids):
-                        # Optional: terminate any lingering processes
-                        for pid in self.manager.process_tracker.user_processes.get(uid, []).copy():
-                            if self.process_mgr.verify_process_active(pid):
-                                self.process_mgr.terminate_process(pid, self.manager.process_tracker)
-                        self.user_states.pop(uid, None)
-                        self.handoff_for.pop(uid, None)
-                        self.active_pool.discard(uid)
-                        self.spare_pool.discard(uid)
-
-                    # 2) Replace settings (source of truth for user_info)
-                    self.manager.settings = fresh_map
-                    self._rebuild_account_lookup_indexes()
-
-                    # 3) Update existing users in-place so flags/cookies/links apply immediately
-                    now2 = time.time()
-                    for uid in (old_ids & new_ids):
-                        st = self.user_states.get(uid)
-                        if not isinstance(st, dict):
-                            continue
-
-                        new_info = self.manager.settings.get(uid, {})
-                        if not isinstance(new_info, dict):
-                            new_info = {}
-                        st["user_info"] = new_info  # keep it in sync with manager.settings
-
-                        prev = old_flags.get(str(uid), {}) if isinstance(old_flags, dict) else {}
-                        old_disabled = bool(prev.get("disabled", False))
-                        old_bad = bool(prev.get("bad", False))
-                        old_cap = bool(prev.get("cap", False))
-                        old_flagged = old_bad or old_cap
-
-                        new_disabled = bool(new_info.get("disabled", False))
-                        new_bad = bool(new_info.get("bad", False))
-                        new_cap = bool(new_info.get("cap", False))
-                        new_flagged = new_bad or new_cap
-
-                        if old_cap and not new_cap:
-                            st["log_miss_streak"] = 0
-
-                        # If newly disabled, terminate any live processes now so it stays off.
-                        if new_disabled and not old_disabled:
-                            try:
-                                self.kill_user_processes(str(uid))
-                            except Exception:
-                                pass
-
-                        # Cancel any in-flight handoff roles for accounts that are now excluded.
-                        if new_disabled or new_flagged:
-                            try:
-                                self.handoff_for.pop(str(uid), None)
-                                donors = [d for d, s in list(self.handoff_for.items()) if s == str(uid)]
-                                for d in donors:
-                                    self.handoff_for.pop(d, None)
-                            except Exception:
-                                pass
-
-                            try:
-                                st["requires_restart"] = False
-                                st["inactive_since"] = None
-                                st["status"] = "Disabled" if new_disabled else ("CAP" if new_cap else "Bad")
-                            except Exception:
-                                pass
-                        else:
-                            # If the account just became eligible again, relaunch it if it's currently offline.
-                            if (old_disabled or old_flagged) and not (new_disabled or new_flagged):
-                                live = []
-                                try:
-                                    live = [
-                                        pid for pid in (self.manager.process_tracker.user_processes.get(str(uid), []) or [])
-                                        if self.process_mgr.verify_process_active(pid)
-                                    ]
-                                except Exception:
-                                    live = []
-                                if not live:
-                                    try:
-                                        st["requires_restart"] = True
-                                        st["inactive_since"] = None
-                                        st["status"] = "Offline"
-                                        st["last_active"] = now2
-                                    except Exception:
-                                        pass
-
-                    # 4) Add new users (if any)
-                    for uid in (new_ids - set(self.user_states)):
-                        info = self.manager.settings.get(uid, {})
-                        if not isinstance(info, dict):
-                            info = {}
-                        is_bad = bool(info.get("bad", False))
-                        is_cap = bool(info.get("cap", False))
-                        is_disabled = bool(info.get("disabled", False))
-                        self.user_states[uid] = {
-                            "last_active": now2,
-                            "inactive_since": None,
-                            # New accounts should be eligible to launch promptly if they aren't excluded.
-                            "requires_restart": bool((not is_bad) and (not is_cap) and (not is_disabled)),
-                            "user_info": info,
-                            "status": ("Disabled" if is_disabled else ("CAP" if is_cap else ("Bad" if is_bad else "Offline"))),
-                        }
-
-                    # 5) Re-compute pools (uses user_states user_info flags)
-                    try:
-                        self._recompute_pools()
-                    except Exception as _e:
-                        self._log(f"[Pools] recompute error: {_e}")
-
-                    # Keep the out-of-process MultiScope engine aware of live
-                    # users and their metadata after users.json hot reloads.
-                    self._sync_multiscope_user_list(force=True)
-
-                if fresh_map is not None:
-                    self._users_runtime_signature_seen = users_signature
-
-                # housekeeping: clean dead processes
-                if 'cleanup' not in self.timing_trackers:
-                    self.timing_trackers['cleanup'] = 0
-                if 'window' not in self.timing_trackers:
-                    self.timing_trackers['window'] = 0
-                if 'relaunch' not in self.timing_trackers:
-                    self.timing_trackers['relaunch'] = 0
-
-                if now - self.timing_trackers['cleanup'] >= self.manager.check_intervals['cleanup']:
-                    try:
-                        self.process_mgr.cleanup_dead_processes(self.manager.process_tracker)
-                    except Exception as e:
-                        self._log(f"[Cleanup] error: {e!r}")
-                    try:
-                        limit_roblox_crash_handlers(threshold=2, kill_all=False)
-                    except Exception:
-                        pass
-                    self.timing_trackers['cleanup'] = now
-
-                if now - self.timing_trackers['window'] >= self.manager.check_intervals['window']:
-                    try:
-                        # enforce window cap: kill helpers with too many windows
-                        win_counts = self.process_mgr.count_windows_by_process()
-                        for pid, nwin in win_counts.items():
-                            if nwin > self.manager.window_limit and pid != self.manager.excluded_pid:
-                                uid = None
-                                try:
-                                    uid = self.manager.process_tracker.process_owners.get(pid)
-                                except Exception:
-                                    uid = None
-                                self._log(f"[WindowCheck] killing pid={pid} uid={uid} nwin={nwin} limit={self.manager.window_limit}")
-                                self.process_mgr.terminate_process(pid, self.manager.process_tracker)
-                    except Exception as e:
-                        self._log(f"[WindowCheck] error: {e!r}")
-                    self.timing_trackers['window'] = now
-                
-                # After housekeeping, before relaunch logic
-                self._enforce_one_per_server()
-                self._prune_reservations()
-
-                # Verify tracked processes once and reuse the snapshot throughout
-                # this heartbeat (status, watchdog, handoff, MultiScope, PID table).
-                active_pids_by_uid = self._snapshot_active_tracked_processes()
-                active_accounts = len(active_pids_by_uid)
-                launch_target = len(self.active_pool)
-                STUCK_TIMEOUT = self.manager.check_intervals.get('stuck_guard', 90)
-
-                if active_accounts > self._last_proc_count:
-                    self._last_proc_count = active_accounts
-                    self._last_growth_ts = now
-                else:
-                    self._last_proc_count = active_accounts
-                if active_accounts < launch_target and (now - self._last_growth_ts) >= STUCK_TIMEOUT:
-                    limit_strap_helpers()
-                    self._last_growth_ts = now
-
-                # per-user heartbeat
-                status = {}
-                kill_t = self.manager.timeout_monitor.kill_timeout
-                strict_log_matches = {}
-                live_by_uid = {}
-
-                # Advance the shared username index once for the whole
-                # heartbeat. Per-user lookups below are read-only; otherwise a
-                # large resumed pool repeatedly scans the same log directory.
-                try:
-                    oldest_live_created_at = None
-                    tracker = self.manager.process_tracker
-                    for tracked_pids in active_pids_by_uid.values():
-                        for raw_pid in tracked_pids:
-                            try:
-                                pid = int(raw_pid)
-                                created_at = float((tracker.creation_timestamps or {}).get(pid, 0.0) or 0.0)
-                            except Exception:
-                                continue
-                            if created_at > 0.0 and (
-                                oldest_live_created_at is None or created_at < oldest_live_created_at
-                            ):
-                                oldest_live_created_at = created_at
-                    get_roblox_log_index().poll(
-                        not_before=(oldest_live_created_at - 15.0)
-                        if oldest_live_created_at is not None
-                        else None
-                    )
-                except Exception:
-                    pass
-
-                self._refresh_process_server_context_index()
-
-                for uid, st in list(self.user_states.items()):
-                    info = st["user_info"]
-                    # flagged users
-                    is_bad = bool(info.get("bad", False))
-                    is_cap = bool(info.get("cap", False))
-                    if is_bad or is_cap:
-                        status[uid] = {
-                            "status": "CAP" if is_cap else "Bad",
-                            "pids": [],
-                            "needs_restart": False,
-                            "last_active": st.get("last_active", 0),
-                            "inactive_since": st.get("inactive_since"),
-                            "ttl": [],
-                            "server": self.manager.process_tracker.user_server.get(uid, ""),
-                            "ps_link": "",
-                            "server_owner": "",
-                        }
-                        continue
-                    # disabled users: do not launch/restart
-                    if info.get("disabled", False):
-                        status[uid] = {
-                            "status": "Disabled",
-                            "pids": [],
-                            "needs_restart": False,
-                            "last_active": st.get("last_active", 0),
-                            "inactive_since": st.get("inactive_since"),
-                            "ttl": [],
-                            "server": self.manager.process_tracker.user_server.get(uid, ""),
-                            "ps_link": "",
-                            "server_owner": "",
-                        }
-                        st["requires_restart"] = False
-                        continue
-                    
-                    live = list(active_pids_by_uid.get(uid, ()))
-                    live_by_uid[uid] = bool(live)
-                    if live:
-                        try:
-                            self._restore_live_user_server_label(uid, info)
-                        except Exception:
-                            pass
-
-                    ps_link = ""
-                    server_owner = ""
-                    if live:
-                        try:
-                            fn = getattr(self, "get_ps_link_for_user", None)
-                            if callable(fn):
-                                ps_link = str(fn(uid) or "")
-                        except Exception:
-                            ps_link = ""
-                        try:
-                            fn = getattr(self, "get_owner_for_user", None)
-                            if callable(fn):
-                                server_owner = str(fn(uid) or "")
-                        except Exception:
-                            server_owner = ""
-                    
-                    # --- NEW: pre-connect watchdog -------------------------------------------
-                    # Count only healthy, conclusive misses toward the shared six-minute
-                    # preconnect grace. Pending/unhealthy reads deliberately fail open.
-                    now = time.time()
-                    uname = str(info.get("username", "")).lower()
-
-                    if live:
-                        ct_candidates = []
-                        for pid in live:
-                            try:
-                                ct = float(self.manager.process_tracker.creation_timestamps.get(pid, 0) or 0)
-                            except Exception:
-                                ct = 0.0
-                            if ct > 0:
-                                ct_candidates.append(ct)
-                        if not ct_candidates:
-                            try:
-                                fallback_ct = float(st.get("last_launch", 0) or 0)
-                            except Exception:
-                                fallback_ct = 0.0
-                            ct_candidates.append(fallback_ct if fallback_ct > 0 else now)
-                        process_ct = max(ct_candidates)
-                        lookup = find_log_match(
-                            uname,
-                            not_before=process_ct - 15.0,
-                            refresh_index=False,
-                        )
-                        baseline_generation = str(st.get("log_generation_baseline", "") or "")
-                        if lookup.match and baseline_generation == lookup.match.generation_id:
-                            lookup = LogLookupResult("conclusively_missing", health=lookup.health)
-                        decision = self._preconnect_tracker.observe(
-                            uid,
-                            launch_token=process_ct,
-                            live=True,
-                            lookup=lookup,
-                            now_mono=time.monotonic(),
-                        )
-                        has_log_match = lookup.is_match
-                        strict_log_matches[uid] = has_log_match
-                        if has_log_match:
-                            self._handle_user_log_match(uid)
-
-                        if not has_log_match:
-                            self._maybe_recover_multiscope_user_log(uid, strict_log_seen=False)
-                            if decision == "timed_out":
-                                mark_launch_last_once(st)
-                                self._log(f"⚠️  {uname} did not appear in logs within {self.preconnect_grace}s — terminating")
-                                if not bool(info.get("cap", False)):
-                                    cap_limit = int(getattr(self, "cap_counter_limit", 3) or 3)
-                                    streak, counted, reached_limit = increment_cap_counter(
-                                        st,
-                                        enabled=bool(
-                                            getattr(self, "missing_username_increments_cap", True)
-                                        ),
-                                        limit=cap_limit,
-                                    )
-                                    if reached_limit:
-                                        self._log(
-                                            f"[CAP] {uname} missing in logs {streak}/{cap_limit}; marking CAP."
-                                        )
-                                        try:
-                                            self.cfg_manager.mark_cap_flag(uid, True)
-                                        except Exception:
-                                            pass
-                                        try:
-                                            info["cap"] = True
-                                            st["user_info"]["cap"] = True
-                                        except Exception:
-                                            pass
-                                        try:
-                                            self.active_pool.discard(uid)
-                                            self.spare_pool.discard(uid)
-                                        except Exception:
-                                            pass
-                                    elif counted:
-                                        self._log(
-                                            f"[CAP] {uname} missing in logs {streak}/{cap_limit}; retrying."
-                                        )
-                                    else:
-                                        self._log(
-                                            f"[CAP] {uname} missing-in-logs counting disabled; "
-                                            "recycling without increasing the CAP counter."
-                                        )
-                                self.kill_user_processes(uid)
-                                st["requires_restart"] = not bool(info.get("bad", False) or info.get("cap", False))
-                                # clean up a bit so next launch is fresh
-                                try:
-                                    self.manager.process_tracker.user_server.pop(uid, None)
-                                except Exception:
-                                    pass
-                                live = []
-                                live_by_uid[uid] = False
-                                self._preconnect_tracker.reset(uid)
-                    else:
-                        self._preconnect_tracker.reset(uid)
-                        self._maybe_recover_multiscope_user_log(uid, strict_log_seen=False)
-                        strict_log_matches[uid] = False
-
-                    # --- end pre-connect watchdog ---
-
-                    antiafk_last_action_at = self._get_antiafk_last_action_at(uid)
-
-                    # status shape
-                    ttl_list = []
-                    min_ttl = None
-                    for pid in live:
-                        ct  = self.manager.process_tracker.creation_timestamps.get(pid, now)
-                        ttl = max(0, int(kill_t - (now - ct)))
-                        ttl_list.append(ttl)
-                        if min_ttl is None or ttl < min_ttl:
-                            min_ttl = ttl
-
-                    # donor standby
-                    if self.spares_mode and uid in self.handoff_for:
-                        spare_uid = self.handoff_for[uid]
-                        spare_live = bool(active_pids_by_uid.get(spare_uid))
-                        if spare_live:
-                            st["status"] = "Standby (handoff)"
-                            st["requires_restart"] = False
-                            st["inactive_since"] = None
-                            if not live:
-                                self._complete_handoff(uid, spare_uid)
-
-                            status[uid] = {
-                                "status": st["status"],
-                                "pids": live,
-                                "needs_restart": False,
-                                "last_active": st.get("last_active", 0),
-                                "inactive_since": st.get("inactive_since"),
-                                "ttl": ttl_list,
-                                "server": self.manager.process_tracker.user_server.get(uid, ""),
-                                "ps_link": ps_link,
-                                "server_owner": server_owner,
-                                "antiafk_last_action_at": antiafk_last_action_at,
-                            }
-                            continue
-
-                    # active
-                    if live:
-                        st["status"] = "Active"
-                        st["requires_restart"] = False
-                        st["inactive_since"] = None
-                        st["last_active"] = now
-                        st["skip_reconnect_on_disconnect"] = False
-                    else:
-                        if st.get("inactive_since") is None:
-                            st["inactive_since"] = now
-                        skip_reconnect = bool(st.get("skip_reconnect_on_disconnect", False))
-                        skip_cfg = bool(info.get("skip_reconnect_on_log_disconnect", False)) if isinstance(info, dict) else False
-                        if skip_reconnect and (not skip_cfg):
-                            st["skip_reconnect_on_disconnect"] = False
-                            skip_reconnect = False
-                        if (now - st.get("last_active", 0)) > self.restart_threshold:
-                            if skip_reconnect:
-                                st["requires_restart"] = False
-                            else:
-                                st["requires_restart"] = True
-                        if st.get("status") != "Offline":
-                            st["status"] = "Offline"
-
-                    status[uid] = {
-                        "status": st["status"],
-                        "pids": live,
-                        "needs_restart": st.get("requires_restart", False),
-                        "last_active": st.get("last_active", 0),
-                        "inactive_since": st.get("inactive_since"),
-                        "ttl": ttl_list,
-                        "server": self.manager.process_tracker.user_server.get(uid, ""),
-                        "ps_link": ps_link,
-                        "server_owner": server_owner,
-                        "antiafk_last_action_at": antiafk_last_action_at,
-                    }
-
-                # MultiScope uses the newest live process creation time to
-                # reject disconnect lines left behind by an older launch.
-                for uid, runtime_status in status.items():
-                    if not isinstance(runtime_status, dict):
-                        continue
-                    creation_times = []
-                    for pid in (runtime_status.get("pids") or []):
-                        try:
-                            created_at = float(
-                                self.manager.process_tracker.creation_timestamps.get(pid, 0.0) or 0.0
-                            )
-                        except Exception:
-                            created_at = 0.0
-                        if created_at <= 0.0:
-                            try:
-                                import psutil
-                                created_at = float(psutil.Process(int(pid)).create_time())
-                            except Exception:
-                                created_at = 0.0
-                        if created_at > 0.0:
-                            creation_times.append(created_at)
-                    if creation_times:
-                        runtime_status["process_created_at"] = max(creation_times)
-
-                try:
-                    self._is_launch_gate_ready(
-                        now=time.time(),
-                        strict_log_matches=strict_log_matches,
-                        live_by_uid=live_by_uid,
-                    )
-                except Exception:
-                    pass
-
-                # After building status, keep pools synced with 'good' users immediately
-                try:
-                    current_good = {
-                        u for u, s in self.user_states.items()
-                        if not (s.get("user_info", {}).get("bad", False) or s.get("user_info", {}).get("cap", False))
-                        and not s.get("user_info", {}).get("disabled", False)
-                    }
-                    if current_good != getattr(self, "_last_good_set", set()):
-                        self._last_good_set = current_good
-                        self._recompute_pools()
-                except Exception as _e:
-                    self._log(f"[Pools] good-set recompute error: {_e}")
-
-                self.status_signal.emit(status)
-                ms_rows_for_limiter = None
-                
-                # Multiscope: update detection and push snapshot to the tab
-                try:
-                    if hasattr(self, "ms") and self.ms:
-                        live_status = {
-                            uid: row
-                            for uid, row in status.items()
-                            if isinstance(row, dict) and row.get("pids")
-                        }
-                        self._sync_multiscope_user_list(
-                            {uid: row.get("pids", ()) for uid, row in live_status.items()}
-                        )
-                        multiscope_status = {
-                            uid: {
-                                **status[uid],
-                                "username": str(self.manager.settings.get(uid, {}).get("username") or ""),
-                            }
-                            for uid in self._multiscope_synced_user_ids
-                            if uid in status
-                        }
-                        self.ms.tick(multiscope_status)
-                        # Handle MultiScope signals (disconnects, etc.)
-                        for kind, uid, payload in self.ms.drain_events():
-                            if kind == "menu_exit":
-                                self._handle_user_menu_exit(uid, payload)
-                                continue
-                            if kind == "merchant":
-                                self.merchant_signal.emit(str(uid), str(payload))
-                                continue
-                            if kind == "disconnect":
-                                self._handle_multiscope_disconnect(uid, payload)
-                        rows = self.ms.snapshot()            # [{server, users, biome/merchant…}]
-                        if self._bootstrap_multiscope_rows and time.time() < self._bootstrap_multiscope_deadline:
-                            rows = _restore_multiscope_cached_state(rows, self._bootstrap_multiscope_rows)
-                        elif rows and self._bootstrap_multiscope_rows:
-                            self._bootstrap_multiscope_rows = None
-                            self._bootstrap_multiscope_deadline = 0.0
-                        rows = _filter_multiscope_rows(rows, self._multiscope_synced_user_ids)
-                        self._report_multiscope_runtime(status, rows)
-                        ms_rows_for_limiter = rows if isinstance(rows, list) else None
-                        self.multiscope_signal.emit(rows)    # GUI will render it
-                except Exception as _e:
-                    self._log(f"[Multiscope] tick error: {_e}")
-
-                try:
-                    self._drive_msedge_kill_timed_loop(
-                        live_by_uid=live_by_uid,
-                        multiscope_rows=ms_rows_for_limiter,
-                        strict_log_matches=strict_log_matches,
-                        now=time.time(),
-                    )
-                except Exception:
-                    pass
-
-                # process table signal
-                proc_info = {}
-                for uid, row in status.items():
-                    for pid in list(row.get("pids", ()) if isinstance(row, dict) else ()):
-                        created = datetime.fromtimestamp(
-                            self.manager.process_tracker.creation_timestamps.get(pid, time.time())
-                        ).strftime("%H:%M:%S")
-                        proc_info[pid] = {"user_id": uid, "created": created}
-                if proc_info != self._last_process_snapshot:
-                    self._last_process_snapshot = proc_info
-                    self.process_signal.emit(proc_info)
-
-
-                # auto-restart queue (skip donors in handoff)
-                try:
-                    restartables = [] if self._boot_phase else [
-                        u for u, s in list(self.user_states.items())
-                        if s.get("requires_restart")
-                        and not (s["user_info"].get("bad", False) or s["user_info"].get("cap", False))
-                        and not s["user_info"].get("disabled", False)
-                        and u not in self.handoff_for
-                    ]
-                    # Per-user gating: honor backoff and per-user launch_delay up front,
-                    # so we don't keep picking the same blocked uid over and over.
-                    now = time.time()
-                    def _eligible_now(u: str) -> bool:
-                        st = self.user_states.get(u, {})
-                        info = st.get("user_info", {})
-                        if now < self._skip_until_by_user.get(u, 0):
-                            return False
-                        # per-user launch delay (boot uses initial_delay)
-                        gate = self.initial_delay if self._boot_phase else self.manager.timeouts["launch_delay"]
-                        if now - st.get("last_launch", 0) < gate:
-                            return False
-                        return True 
-
-                    restartables = [u for u in restartables if _eligible_now(u)]
-
-                    # Missing-username timeouts and log disconnects override pool/priority ordering
-                    # for one launch attempt. Other accounts keep their normal order.
-                    def _restart_sort_key(pair):
-                        idx, user_id = pair
-                        user_state = self.user_states.get(user_id, {}) or {}
-                        user_info = user_state.get("user_info", {})
-                        queue_key = launch_queue_sort_key(
-                            user_id,
-                            user_info,
-                            user_state,
-                            idx,
-                        )
-                        launch_last = bool(queue_key[0])
-                        return (
-                            queue_key[0],
-                            False if launch_last else user_id not in self.active_pool,
-                            queue_key[1],
-                            queue_key[2],
-                        )
-
-                    ordered = [
-                        user_id
-                        for _idx, user_id in sorted(
-                            enumerate(restartables),
-                            key=_restart_sort_key,
-                        )
-                    ]
-
-                    # Only attempt one launch per window; disable relaunches during boot
-                    _global_gate = self.initial_delay if self._boot_phase else self.manager.timeouts["launch_delay"]
-
-                    if ordered and (now - self.timing_trackers['relaunch']) >= _global_gate:
-                        launched = False
-
-                        for uid in ordered:
-                            st    = self.user_states.get(uid, {})
-                            info  = st.get("user_info", {})
-                            cookie = info.get("cookie", "")
-
-                            # If spares_mode and this is a spare, only launch to meet target count
-                            if self.spares_mode and uid in self.spare_pool:
-                                target_live = len(self.active_pool)
-                                live_now = sum(1 for row in status.values() if row["status"] == "Active")
-                                if live_now >= target_live:
-                                    continue  # capacity satisfied; don't attempt, don't log
-
-                            # Final preflight: only when we're about to actually attempt a launch
-                            conflict, label, by_uid = self._normal_launch_conflict(uid, info)
-                            if conflict:
-                                # Back off this uid for a bit so it doesn't starve others
-                                self._skip_until_by_user[uid] = now + 20
-                                # Try the next candidate
-                                continue
-
-                            if not self._try_reserve_launch_slot(
-                                now=time.time(),
-                                strict_log_matches=strict_log_matches,
-                                live_by_uid=live_by_uid,
-                            ):
-                                break
-
-                            # Safe to try launching
-                            launch_started = time.time()
-                            log_baseline = self._capture_user_log_baseline(uid)
-                            consume_launch_last_once(st)
-                            if self.launcher.start_game_session(uid, cookie, info):
-                                now2 = time.time()
-                                self.user_states[uid]["inactive_since"]   = None
-                                self.user_states[uid]["requires_restart"] = False
-                                self.user_states[uid]["status"]           = "Restarting"
-                                self.user_states[uid]["last_launch"]      = now2
-                                self.timing_trackers['relaunch']          = now2
-                                self._register_successful_launch(uid, launch_started, log_baseline=log_baseline)
-                                self._restart_cursor = 0
-                                launched = True
-                                break
-                            else:
-                                # Launch failed for some other reason — short backoff on this uid
-                                self._skip_until_by_user[uid] = now + 10
-                                # The failed attempt still consumed the global slot.
-                                break
-
-                        # The slot is reserved before an attempt, including failures.
-
-                    if not ordered:
-                        limit_strap_helpers()
-                except Exception as e:
-                    self._log(f"[Relaunch] scheduler error: {e!r}")
-
-                self._stop_event.wait(self.manager.check_intervals['main_tick'])
-            except Exception as e:
-                try:
-                    self._log(f"[WorkerLoop] crash prevented: {e!r}")
-                    import traceback
-                    self._log(traceback.format_exc())
-                except Exception:
-                    pass
-                if self._stop_event.wait(0.2):
-                    break
-                continue
-
-        try:
-            t = getattr(self, "_ramp_thread", None)
-            if t and t.is_alive():
-                self._log("[RampUp] waiting for launch thread to finish before worker stops")
-                t.join(timeout=1.0)
-                if t.is_alive():
-                    self._log("[RampUp] launch thread still unwinding; continuing shutdown without blocking")
-        except Exception as e:
-            try:
-                self._log(f"[RampUp] join error during worker stop: {e!r}")
-            except Exception:
-                pass
-    
-    def _enforce_one_per_server(self):
-        p = self.manager.process_tracker
-
-        # Prune expired cooldowns
-        now = time.time()
-        rh = getattr(self, "_recent_handoffs", {})
-        for u, exp in list(rh.items()):
-            if exp <= now:
-                rh.pop(u, None)
-
-        # Group by real labels only (skip synthetic pools)
-        by_label = {}
-        for uid, raw in (p.user_server or {}).items():
-            if not raw:
-                continue
-            lbl = str(raw).strip()
-            up = lbl.upper()
-            if up.startswith("DISCONNECT") or up.startswith("UNKNOWN") or up.startswith("PUBLIC:"):
-                continue  # never dedupe these pools
-            by_label.setdefault(lbl, []).append(uid)
-
-        # Build protection set:
-        #  - always protect donor+spare while mapping exists
-        #  - protect any uid within the recent-handoff cooldown window
-        protected = set()
-        for donor, spare in (self.handoff_for or {}).items():
-            protected.update([donor, spare])
-        protected.update([u for u, exp in rh.items() if exp > now])
-
-        # Helper: earliest PID start time for tie-break
-        def oldest_start(uid: str) -> float:
-            times = [p.creation_timestamps.get(pid, float('inf'))
-                    for pid in p.user_processes.get(uid, [])]
-            return min(times) if times else float('inf')
-
-        # Choose keeper per label by priority, then terminate extras
-        for label, uids in by_label.items():
-            if len(uids) <= 1:
-                continue
-
-            def prio(u: str):
-                return (
-                    0 if u in protected else 1,          # keep protected if present
-                    0 if u in self.active_pool else 1,   # else prefer active-pool user
-                    oldest_start(u)                      # else oldest start wins
-                )
-
-            keep = sorted(uids, key=prio)[0]
-
-            for uid in uids:
-                if uid == keep or uid in protected:
-                    continue
-                for pid in p.user_processes.get(uid, []):
-                    if self.process_mgr.verify_process_active(pid):
-                        self.process_mgr.terminate_process(pid, p)
-                        self._log(f"[DEDUP] Killed extra instance pid={pid} uid={uid} on {label}")
-
-    def _reserve_server(self, label: str, uid: str, purpose: str = "handoff"):
-        """Mark a server label as reserved for a short window (prevents normal launches)."""
-        if not label or not hasattr(self.manager, "process_tracker"):
-            return
-        now = time.time()
-        rs = getattr(self.manager.process_tracker, "reserved_servers", None)
-        if rs is None:
-            self.manager.process_tracker.reserved_servers = rs = {}
-        rs[label] = {"by": uid, "type": purpose, "exp": now + self._reservations_ttl}
-
-    def _prune_reservations(self):
-        """Expire old reservations (called each loop)."""
-        if not hasattr(self.manager, "process_tracker"):
-            return
-        rs = getattr(self.manager.process_tracker, "reserved_servers", {})
-        if not rs:
-            return
-        now = time.time()
-        for lbl, meta in list(rs.items()):
-            if meta.get("exp", 0) <= now:
-                rs.pop(lbl, None)
-
-    def stop(self, *, shutdown_ms: bool = True):
-        self.running = False  # make the loop exit ASAP
-        # MultiScope shutdown is handled by the GUI after any needed state snapshot.
-        try:
-            self._stop_event.set()
-        except Exception:
-            pass
-        if self.manager and self.manager.timeout_monitor:
-            try:
-                self.manager.timeout_monitor.stop()
-            except Exception:
-                pass
-        
-        # don’t block long on ramp thread
-        try:
-            t = getattr(self, "_ramp_thread", None)
-            if t and t.is_alive():
-                t.join(timeout=0.5)
-        except Exception:
-            pass
-
-class UserManagementDialogLegacy(QDialog):
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("User Account Management")
-        self.setModal(True)
-
-        self.resize(1400, 850)
-        self.setMinimumSize(1200, 700)
-        self.config_manager = ConfigManager()
-        self.cookie_extractor = CookieExtractor(self)
-        self.skip_account_private_link_warning = False
-        self.skip_account_public_place_warning = False
-        self._settings_baseline: Optional[dict] = None
-        self._settings_prompt_ready = False
-        self._tab_change_guard = False
-        self._last_tab_index: Optional[int] = None
-        self._settings_label_map = {
-            "window_limit": "Window Limit",
-            "spares_mode": "Spares Mode",
-            "spares_fraction": "Spare Mode Split",
-            "roblox_window_geometry.enforce_on_launch": "Auto-fix Roblox Window Geometry",
-            "roblox_window_geometry.x": "Roblox Window X",
-            "roblox_window_geometry.y": "Roblox Window Y",
-            "roblox_window_geometry.w": "Roblox Window Width",
-            "roblox_window_geometry.h": "Roblox Window Height",
-            "timeouts.offline": "Restart Inactive After",
-            "timeouts.initial_delay": "Initial Launch Delay",
-            "timeouts.launch_delay": "Launch Delay",
-            "timeouts.handoff_lead": "Handoff Lead",
-            "timeouts.early_join_window": "Early-Join Window",
-            "utilities.api_call_delay_seconds": "Utilities API Action Delay",
-            "utilities.account_switch_delay_seconds": "Utilities Account Switch Delay",
-            "timeout_monitor.kill_enabled": "Kill After Enabled",
-            "timeout_monitor.kill_timeout": "Kill After",
-            "timeout_monitor.poll_interval": "Poll Interval",
-            "cap_watchdog.missing_username_increments_cap": "No Username Increases CAP Counter",
-            "cap_watchdog.missing_username_timeout_seconds": "No-Username Timeout",
-            "cap_watchdog.in_menu_none_increments_cap": "In-Menu None Increases CAP Counter",
-            "cap_watchdog.in_menu_none_timeout_seconds": "In-Menu None Timeout",
-            "cap_watchdog.log_disconnect_increments_cap": "Log Disconnections Increase CAP Counter",
-            "cap_watchdog.cap_counter_limit": "CAP Counter Limit",
-            "alerts.webhook_url": "Webhook URL",
-            "alerts.blackout_ping": "Blackout Ping",
-            "alerts.cap_message": "CAP Message",
-            "alerts.bad_message": "BAD Message",
-            "alerts.hourly_users_report_enabled": "Hourly Users Report",
-            "alerts.hourly_users_report_interval_hours": "Hourly Users Report Interval",
-            "webhooks": "Webhooks",
-            "event_webhooks": "Event Webhooks",
-            "ui.webhooks_hidden_biomes": "Hidden Webhook Biome Columns",
-            "ui.show_tutorial_menu": "Show Tutorial Menu Item",
-            "misc.skip_webhook_unknown_context": "Skip Unknown-Context Webhooks",
-            "misc.log_confirmed_launch_mode": "Launch Next After Log Confirm",
-            "misc.bes_wait_for_username_in_logs": "Wait for BES Username Log",
-            "misc.disable_manager_bad_marking": "Disable Manager BAD Marking",
-            "misc.msedgewebview2_limiter_enabled": "Enable msedgewebview2 Limiter",
-            "misc.hide_discord_tabs": "Hide Discord Tab",
-            "multiscope.merchant_webhook": "Merchant Webhook URL",
-            "multiscope.merchant_detection_mode": "Merchant Detection Mode",
-            "multiscope.enable_jester": "Enable Jester Pings",
-            "multiscope.enable_mari": "Enable Mari Pings",
-            "multiscope.enable_rin": "Enable Rin Pings",
-            "multiscope.jester_ping_type": "Jester Ping Type",
-            "multiscope.jester_ping_id": "Jester Ping ID",
-            "multiscope.mari_ping_type": "Mari Ping Type",
-            "multiscope.mari_ping_id": "Mari Ping ID",
-            "multiscope.rin_ping_type": "Rin Ping Type",
-            "multiscope.rin_ping_id": "Rin Ping ID",
-            "misc.disable_log_based_merchant_detection_when_ocr_merchants_enabled": "Disable Log Merchant Detection While OCR Merchants Active",
-        }
-        self.selected_user_id = None
-        self.setup_ui()
-        self.load_users()
-        self.skip_private_server_warning = False      # session-only
-
-
-    def setup_ui(self):
-        main_layout = QVBoxLayout(self)
-        main_layout.setSpacing(15)
-        main_layout.setContentsMargins(20, 20, 20, 20)
-
-        main_splitter = QSplitter(Qt.Orientation.Horizontal)
-        main_splitter.setChildrenCollapsible(False)
-
-        left_panel = self._create_user_list_panel()
-        main_splitter.addWidget(left_panel)
-
-        right_panel = self._create_user_form_panel()
-        main_splitter.addWidget(right_panel)
-
-        main_splitter.setSizes([980, 420])
-        main_layout.addWidget(main_splitter)
-
-        controls_layout = self._create_controls_layout()
-        main_layout.addLayout(controls_layout)
-
-        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        button_box.accepted.connect(self.save_and_close)
-        button_box.rejected.connect(self.reject)
-        main_layout.addWidget(button_box)
-
-    def _create_user_list_panel(self):
-        panel = QWidget()
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(0, 0, 10, 0)
-
-        header_label = QLabel("User Accounts")
-        header_label.setStyleSheet(f"""
-            QLabel {{
-                font-size: 16px;
-                font-weight: bold;
-                color: {ModernStyle.TEXT_PRIMARY};
-                padding: 10px 0;
-                border-bottom: 2px solid {ModernStyle.PRIMARY};
-            }}
-        """)
-        panel_layout.addWidget(header_label)
-
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        scroll_area.setStyleSheet(f"""
-            QScrollArea {{
-                border: 1px solid {ModernStyle.BORDER};
-                border-radius: 8px;
-                background-color: {ModernStyle.SURFACE};
-            }}
-        """)
-
-        self.user_list_widget = QWidget()
-        self.user_list_layout = QVBoxLayout(self.user_list_widget)
-        self.user_list_layout.setSpacing(8)
-        self.user_list_layout.setContentsMargins(15, 15, 15, 15)
-
-        scroll_area.setWidget(self.user_list_widget)
-        panel_layout.addWidget(scroll_area)
-
-        return panel
-
-    def _create_user_form_panel(self):
-        panel = QWidget()
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(10, 0, 0, 0)
-
-        self.form_header = QLabel("Add New User")
-        self.form_header.setStyleSheet(f"""
-            QLabel {{
-                font-size: 16px;
-                font-weight: bold;
-                color: {ModernStyle.TEXT_PRIMARY};
-                padding: 10px 0;
-                border-bottom: 2px solid {ModernStyle.SECONDARY};
-            }}
-        """)
-        panel_layout.addWidget(self.form_header)
-
-        form_container = QWidget()
-        form_container.setStyleSheet(f"""
-            QWidget {{
-                background-color: {ModernStyle.BACKGROUND};
-                border: 1px solid {ModernStyle.SURFACE};
-                border-radius: 8px;
-                padding: 15px;
-            }}
-        """)
-        form_layout = QVBoxLayout(form_container)
-        form_layout.setSpacing(12)
-
-        self.user_id_input = QLineEdit()
-        self.user_id_input.setPlaceholderText("Enter user ID (e.g., 123456789)")
-        self.user_id_input.setStyleSheet(self._get_input_style())
-        form_layout.addWidget(QLabel("User ID:"))
-        form_layout.addWidget(self.user_id_input)
-
-        self.username_input = QLineEdit()
-        self.username_input.setPlaceholderText("Enter username (e.g., PlayerName)")
-        self.username_input.setStyleSheet(self._get_input_style())
-        form_layout.addWidget(QLabel("Username:"))
-        form_layout.addWidget(self.username_input)
-
-        self.private_server_input = QLineEdit()
-        self.private_server_input.setPlaceholderText("Enter private server link (recommended)")
-        self.private_server_input.setStyleSheet(self._get_input_style())
-        form_layout.addWidget(QLabel("Private Server Link:"))
-        form_layout.addWidget(self.private_server_input)
-
-        self.place_input = QLineEdit()
-        self.place_input.setPlaceholderText("Enter place ID")
-        self.place_input.setStyleSheet(self._get_input_style())
-        form_layout.addWidget(QLabel("Place:"))
-        form_layout.addWidget(self.place_input)
-
-        form_layout.addWidget(QLabel("Cookie:"))
-        cookie_layout = QHBoxLayout()
-        self.cookie_input = QLineEdit()
-        self.cookie_input.setPlaceholderText("Enter .ROBLOSECURITY cookie")
-        self.cookie_input.setStyleSheet(self._get_input_style())
-        cookie_layout.addWidget(self.cookie_input)
-
-        self.browser_login_btn = QPushButton("Login with Browser")
-        self.browser_login_btn.setStyleSheet(self._get_secondary_button_style())
-        self.browser_login_btn.setToolTip("Open browser to login and automatically extract cookie")
-        self.browser_login_btn.clicked.connect(self.extract_cookie_from_browser)
-        cookie_layout.addWidget(self.browser_login_btn)
-        form_layout.addLayout(cookie_layout)
-
-        button_layout = QHBoxLayout()
-        self.add_btn = QPushButton("Add User")
-        self.add_btn.setStyleSheet(self._get_primary_button_style())
-        self.add_btn.clicked.connect(self.add_user)
-        button_layout.addWidget(self.add_btn)
-
-        self.update_btn = QPushButton("Update User")
-        self.update_btn.setStyleSheet(self._get_primary_button_style())
-        self.update_btn.clicked.connect(self.update_user)
-        self.update_btn.hide()  
-        button_layout.addWidget(self.update_btn)
-
-        self.cancel_edit_btn = QPushButton("Cancel Edit")
-        self.cancel_edit_btn.setStyleSheet(self._get_secondary_button_style())
-        self.cancel_edit_btn.clicked.connect(self.cancel_edit)
-        self.cancel_edit_btn.hide()  
-        button_layout.addWidget(self.cancel_edit_btn)
-
-        form_layout.addLayout(button_layout)
-        panel_layout.addWidget(form_container)
-        panel_layout.addStretch()
-
-        return panel
-
-    def _create_controls_layout(self):
-        controls_layout = QHBoxLayout()
-
-        refresh_btn = QPushButton("Refresh List")
-        refresh_btn.setStyleSheet(self._get_secondary_button_style())
-        refresh_btn.clicked.connect(self.refresh_user_list)
-        controls_layout.addWidget(refresh_btn)
-
-        controls_layout.addStretch()
-
-        return controls_layout
-
-    def _get_input_style(self):
-        return f"""
-            QLineEdit {{
-                background-color: {ModernStyle.SURFACE};
-                border: 2px solid {ModernStyle.BORDER};
-                border-radius: 6px;
-                padding: 10px 12px;
-                color: {ModernStyle.TEXT_PRIMARY};
-                font-size: 13px;
-                min-height: 20px;
-            }}
-            QLineEdit:focus {{
-                border-color: {ModernStyle.PRIMARY};
-            }}
-        """
-
-    def _get_primary_button_style(self):
-        return f"""
-            QPushButton {{
-                background-color: {ModernStyle.PRIMARY};
-                color: {ModernStyle.TEXT_PRIMARY};
-                border: none;
-                padding: 10px 20px;
-                border-radius: 6px;
-                font-weight: 600;
-                font-size: 13px;
-                min-height: 20px;
-                min-width: 100px;
-            }}
-            QPushButton:hover {{
-                background-color: {ModernStyle.PRIMARY_VARIANT};
-            }}
-            QPushButton:pressed {{
-                background-color: 
-            }}
-        """
-
-    def _get_secondary_button_style(self):
-        return f"""
-            QPushButton {{
-                background-color: {ModernStyle.SURFACE_VARIANT};
-                color: {ModernStyle.TEXT_PRIMARY};
-                border: 1px solid {ModernStyle.BORDER};
-                padding: 10px 20px;
-                border-radius: 6px;
-                font-weight: 500;
-                font-size: 13px;
-                min-height: 20px;
-                min-width: 100px;
-            }}
-            QPushButton:hover {{
-                background-color: {ModernStyle.BORDER};
-            }}
-        """
-
-    def _get_action_button_style(self, color_type="primary"):
-        if color_type == "danger":
-            bg_color = ModernStyle.ERROR
-            hover_color = "#dc2626"
-            pressed_color = "#b91c1c"
-        else:
-            bg_color = ModernStyle.PRIMARY
-            hover_color = ModernStyle.PRIMARY_VARIANT
-            pressed_color = "#3730a3"
-
-        return f"""
-            QPushButton {{
-                background-color: {bg_color};
-                color: white;
-                border: none;
-                padding: 8px 16px;
-                border-radius: 4px;
-                font-weight: 600;
-                font-size: 12px;
-                min-width: 70px;
-                max-width: 80px;
-                min-height: 30px;
-                max-height: 32px;
-            }}
-            QPushButton:hover {{
-                background-color: {hover_color};
-            }}
-            QPushButton:pressed {{
-                background-color: {pressed_color};
-            }}
-        """
-
-    def load_users(self):
-        try:
-            self.original_config = self.config_manager.load_users()
-            self.refresh_user_list()
-        except Exception as e:
-            QMessageBox.warning(self, "Error", f"Failed to load users: {e}")
-            self.original_config = {}
-            self.refresh_user_list()
-
-    def refresh_user_list(self):
-
-        for i in reversed(range(self.user_list_layout.count())):
-            child = self.user_list_layout.itemAt(i).widget()
-            if child:
-                child.setParent(None)
-
-        for user_id, user_info in self.original_config.items():
-            user_card = self._create_user_card(user_id, user_info)
-            self.user_list_layout.addWidget(user_card)
-
-        self.user_list_layout.addStretch()
-
-    def _create_user_card(self, user_id, user_info):
-        card = QWidget()
-        card.setStyleSheet(f"""
-            QWidget {{
-                background-color: {ModernStyle.SURFACE_VARIANT};
-                border: 1px solid {ModernStyle.BORDER};
-                border-radius: 8px;
-                padding: 12px;
-                margin: 2px;
-            }}
-            QWidget:hover {{
-                border-color: {ModernStyle.PRIMARY};
-                background-color: {ModernStyle.SURFACE};
-            }}
-        """)
-
-        card.setMinimumHeight(100)
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-
-        layout = QVBoxLayout(card)
-        layout.setSpacing(6)
-        layout.setContentsMargins(8, 8, 8, 8)
-
-        if isinstance(user_info, dict):
-            username = user_info.get("username", f"User_{user_id}")
-            private_server_link = user_info.get("private_server_link", "")
-            place = user_info.get("place", "")
-            cookie = user_info.get("cookie", "")
-        else:
-            username = f"User_{user_id}"
-            private_server_link = ""
-            place = ""
-            cookie = user_info
-
-        header_layout = QVBoxLayout()
-        header_layout.setSpacing(2)
-
-        user_id_label = QLabel(f"ID: {user_id}")
-        user_id_label.setStyleSheet(f"""
-            QLabel {{
-                font-weight: bold;
-                font-size: 14px;
-                color: {ModernStyle.PRIMARY};
-                margin: 0px;
-                padding: 0px;
-            }}
-        """)
-        user_id_label.setWordWrap(True)
-        header_layout.addWidget(user_id_label)
-
-        username_label = QLabel(f"User: {username}")
-        username_label.setStyleSheet(f"""
-            QLabel {{
-                font-size: 12px;
-                color: {ModernStyle.TEXT_PRIMARY};
-                font-weight: 500;
-                margin: 0px;
-                padding: 0px;
-            }}
-        """)
-        username_label.setWordWrap(True)
-        header_layout.addWidget(username_label)
-
-        layout.addLayout(header_layout)
-
-        info_layout = QVBoxLayout()
-        info_layout.setSpacing(2)
-
-        if place:
-            place_label = QLabel(f"Place: {place}")
-            place_label.setStyleSheet(f"""
-                QLabel {{
-                    color: {ModernStyle.TEXT_SECONDARY};
-                    font-size: 11px;
-                    margin: 0px;
-                    padding: 0px;
-                }}
-            """)
-            place_label.setWordWrap(True)
-            info_layout.addWidget(place_label)
-
-        if private_server_link:
-
-            if "roblox.com/share" in private_server_link:
-                server_text = "Share Link: " + private_server_link.split("?")[1][:25] + "..."
-            elif len(private_server_link) > 35:
-                server_text = "Server: " + private_server_link[:35] + "..."
-            else:
-                server_text = f"Server: {private_server_link}"
-
-            server_label = QLabel(server_text)
-            server_label.setStyleSheet(f"""
-                QLabel {{
-                    color: {ModernStyle.TEXT_SECONDARY};
-                    font-size: 11px;
-                    margin: 0px;
-                    padding: 0px;
-                }}
-            """)
-            server_label.setWordWrap(True)
-            server_label.setToolTip(private_server_link)  
-            info_layout.addWidget(server_label)
-
-        layout.addLayout(info_layout)
-
-        button_layout = QHBoxLayout()
-        button_layout.setSpacing(6)
-        button_layout.setContentsMargins(0, 4, 0, 0)
-
-        edit_btn = QPushButton("Edit")
-        edit_btn.setStyleSheet(self._get_action_button_style("primary"))
-        edit_btn.clicked.connect(lambda: self.edit_user_card(user_id))
-        button_layout.addWidget(edit_btn)
-
-        delete_btn = QPushButton("Delete")
-        delete_btn.setStyleSheet(self._get_action_button_style("danger"))
-        delete_btn.clicked.connect(lambda: self.delete_user_by_id(user_id))
-        button_layout.addWidget(delete_btn)
-
-        button_layout.addStretch()
-        layout.addLayout(button_layout)
-
-        return card
-
-    def edit_user_card(self, user_id):
-        if user_id not in self.original_config:
-            QMessageBox.warning(self, "Error", f"User {user_id} not found!")
-            return
-
-        self.selected_user_id = user_id
-        self.form_header.setText(f"Edit User {user_id}")
-
-        user_info = self.original_config[user_id]
-        if isinstance(user_info, dict):
-            self.user_id_input.setText(user_id)
-            self.user_id_input.setEnabled(False)  
-            self.username_input.setText(user_info.get("username", f"User_{user_id}"))
-            self.private_server_input.setText(user_info.get("private_server_link", ""))
-            self.place_input.setText(user_info.get("place", ""))
-            self.cookie_input.setText(user_info.get("cookie", ""))
-        else:
-            self.user_id_input.setText(user_id)
-            self.user_id_input.setEnabled(False)
-            self.username_input.setText(f"User_{user_id}")
-            self.private_server_input.setText("")
-            self.place_input.setText("")
-            self.cookie_input.setText(user_info)
-
-        self.add_btn.hide()
-        self.update_btn.show()
-        self.cancel_edit_btn.show()
-
-    def cancel_edit(self):
-        self.selected_user_id = None
-        self.form_header.setText("Add New User")
-
-        self.user_id_input.clear()
-        self.user_id_input.setEnabled(True)
-        self.username_input.clear()
-        self.private_server_input.clear()
-        self.place_input.clear()
-        self.cookie_input.clear()
-
-        self.add_btn.show()
-        self.update_btn.hide()
-        self.cancel_edit_btn.hide()
-
-    def update_user(self):
-        if not self.selected_user_id:
-            return
-
-        user_id = self.selected_user_id
-        username = self.username_input.text().strip()
-        private_server_link = self.private_server_input.text().strip()
-        place = self.place_input.text().strip()
-        cookie = self.cookie_input.text().strip()
-
-        cookie_raw = cookie
-        if normalize_roblosecurity_cookie_value is not None:
-            try:
-                cookie = normalize_roblosecurity_cookie_value(cookie)
-            except Exception:
-                cookie = str(cookie or "").strip()
-            if cookie and cookie != cookie_raw:
-                try:
-                    self.cookie_input.setText(cookie)
-                except Exception:
-                    pass
-
-        if not username:
-            username = f"User_{user_id}"
-
-        if not private_server_link:
-            if not self._confirm_missing_ps_link():
-                self.private_server_input.setFocus()
-                return
-
-
-        if not cookie:
-            QMessageBox.warning(self, "Error", "Cookie cannot be empty!")
-            self.cookie_input.setFocus()
-            return
-
-        existing = self.original_config.get(user_id, {})
-        if not isinstance(existing, dict):
-            existing = {}
-
-        self.original_config[user_id] = {
-            "username": username,
-            "private_server_link": private_server_link,
-            "place": place,
-            "cookie": cookie,
-            "bad": False,
-            "cap": False,
-            "launch_priority": coerce_launch_priority(existing.get("launch_priority", DEFAULT_LAUNCH_PRIORITY)),
-            "discord_user_ids": normalize_discord_ids(existing.get("discord_user_ids")),
-        }
-
-        self.refresh_user_list()
-        self.cancel_edit()
-        QMessageBox.information(self, "Success", f"User {user_id} ({username}) updated successfully!")
-
-    def _confirm_missing_ps_link(self) -> bool:
-        """Return True to proceed with save, False to cancel."""
-        if self.skip_private_server_warning:
-            return True
-
-        box = QMessageBox(self)
-        box.setWindowTitle("No Private Server Link")
-        box.setIcon(QMessageBox.Icon.Warning)
-        box.setText(
-            "You didn’t enter a Private Server Link.\n\n"
-            "If you continue, the account will launch into a public server "
-            "using ‘Place:’ (or Sols RNG public lobby if that's missing as well)."
-        )
-        box.setInformativeText("Save anyway?")
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
-        box.setDefaultButton(QMessageBox.StandardButton.Yes)
-
-        chk = QCheckBox("Don’t warn me again")
-        box.setCheckBox(chk)
-
-        decision = box.exec() == QMessageBox.StandardButton.Yes
-        if decision and chk.isChecked():
-            self.skip_private_server_warning = True   # remember only for this run
-        return decision
-
-    def add_user(self):
-        user_id = self.user_id_input.text().strip()
-        username = self.username_input.text().strip()
-        private_server_link = self.private_server_input.text().strip()
-        place = self.place_input.text().strip()
-        cookie = self.cookie_input.text().strip()
-
-        if not user_id:
-            QMessageBox.warning(self, "Error", "Please enter a User ID")
-            self.user_id_input.setFocus()
-            return
-
-        if not user_id.isdigit():
-            QMessageBox.warning(self, "Error", "User ID should be numeric (e.g., 123456789)")
-            self.user_id_input.setFocus()
-            return
-
-        if user_id in self.original_config:
-            QMessageBox.warning(self, "Error", f"User ID {user_id} already exists. Use Edit to modify existing users.")
-            self.user_id_input.setFocus()
-            return
-
-        if not private_server_link:
-            if not self._confirm_missing_ps_link():
-                self.private_server_input.setFocus()
-                return
-
-        if not cookie:
-            QMessageBox.warning(self, "Error", "Please enter a Cookie")
-            self.cookie_input.setFocus()
-            return
-
-        cookie_raw = cookie
-        if normalize_roblosecurity_cookie_value is not None:
-            try:
-                cookie = normalize_roblosecurity_cookie_value(cookie)
-            except Exception:
-                cookie = str(cookie or "").strip()
-            if cookie and cookie != cookie_raw:
-                try:
-                    self.cookie_input.setText(cookie)
-                except Exception:
-                    pass
-
-        if not username:
-            username = f"User_{user_id}"
-
-        import re
-        pattern1 = r'roblox\.com/games/\d+/[^?]*\?privateServerLinkCode=[A-Za-z0-9_-]+'
-        pattern2 = r'roblox\.com/share\?code=[A-Za-z0-9_-]+&type=Server'
-
-        if not (re.search(pattern1, private_server_link) or re.search(pattern2, private_server_link)):
-            reply = QMessageBox.question(self, "Private Server Link Warning",
-                                       "The private server link doesn't appear to be in the expected format.\n\n"
-                                       "Supported formats:\n"
-                                       "• Direct Link: https://www.roblox.com/games/[ID]/[NAME]?privateServerLinkCode=[CODE]\n"
-                                       "• Share Link: https://www.roblox.com/share?code=[CODE]&type=Server\n\n"
-                                       "Continue anyway?",
-                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if reply == QMessageBox.StandardButton.No:
-                self.private_server_input.setFocus()
-                return
-
-        should_warn_cookie = False
-        try:
-            if is_probably_roblosecurity is not None:
-                should_warn_cookie = not bool(is_probably_roblosecurity(cookie))
-            else:
-                should_warn_cookie = not bool(str(cookie or "").strip())
-        except Exception:
-            should_warn_cookie = True
-
-        if should_warn_cookie:
-            reply = QMessageBox.question(self, "Cookie Warning",
-                                       "The cookie doesn't appear to be a valid .ROBLOSECURITY value. Continue anyway?",
-                                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if reply == QMessageBox.StandardButton.No:
-                self.cookie_input.setFocus()
-                return
-
-        try:
-
-            self.original_config[user_id] = {
-                "username": username,
-                "private_server_link": private_server_link,
-                "place": place,
-                "cookie": cookie,
-                "bad": False,
-                "cap": False,
-                "launch_priority": DEFAULT_LAUNCH_PRIORITY,
-                "discord_user_ids": [],
-            }
-
-            self.user_id_input.clear()
-            self.username_input.clear()
-            self.private_server_input.clear()
-            self.place_input.clear()
-            self.cookie_input.clear()
-
-            self.refresh_user_list()
-
-            QMessageBox.information(self, "Success", f"User {user_id} ({username}) added successfully!")
-
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to add user: {e}")
-
-    def extract_cookie_from_browser(self):
-        try:
-            self.browser_login_btn.setEnabled(False)
-            self.browser_login_btn.setText("Extracting...")
-
-            self.cookie_extractor.extract_cookie_async(
-                callback=self._on_cookie_extraction_complete,
-                parent_widget=self
-            )
-
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to start cookie extraction: {str(e)}")
-            self._reset_browser_button()
-
-    def _fetch_authenticated_user(self, cookie: str) -> Tuple[Optional[dict], str]:
-        cookie = str(cookie or "").strip()
-        if normalize_roblosecurity_cookie_value is not None:
-            try:
-                cookie = normalize_roblosecurity_cookie_value(cookie)
-            except Exception:
-                cookie = str(cookie or "").strip()
-        if not cookie:
-            return None, cookie
-        try:
-            session = requests.Session()
-            try:
-                session.cookies.set(".ROBLOSECURITY", cookie, domain=".roblox.com", path="/")
-            except Exception:
-                session.cookies.set(".ROBLOSECURITY", cookie)
-
-            response = session.get("https://users.roblox.com/v1/users/authenticated", timeout=8)
-            if extract_roblosecurity_from_requests_response is not None:
-                try:
-                    updated = extract_roblosecurity_from_requests_response(response, session=session)
-                except Exception:
-                    updated = None
-                if updated and updated != cookie:
-                    cookie = updated
-
-            if response.status_code != 200:
-                return None, cookie
-            data = response.json()
-            if not isinstance(data, dict):
-                return None, cookie
-            if "id" not in data or "name" not in data:
-                return None, cookie
-            return data, cookie
-        except Exception:
-            return None, cookie
-
-    def _on_cookie_extraction_complete(self, cookie: str):
-        try:
-            if cookie:
-                self.cookie_input.setText(cookie)
-                user_info, updated_cookie = self._fetch_authenticated_user(cookie)
-                if updated_cookie and updated_cookie != cookie:
-                    cookie = updated_cookie
-                    self.cookie_input.setText(cookie)
-                extra = ""
-                if user_info:
-                    self.user_id_input.setText(str(user_info.get("id", "")))
-                    self.username_input.setText(str(user_info.get("name", "")))
-                    extra = f"\n\nUser info filled: {user_info.get('name', '')} ({user_info.get('id', '')})"
-                else:
-                    extra = "\n\nCould not fetch user info; you can enter it manually."
-                QMessageBox.information(self, "Success",
-                                      "Cookie extracted successfully!\n\n"
-                                      "The cookie has been automatically filled in the input field."
-                                      f"{extra}")
-            else:
-                QMessageBox.information(self, "Extraction Cancelled",
-                                      "Cookie extraction was cancelled or failed.\n\n"
-                                      "You can try again or enter the cookie manually.")
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Error handling extracted cookie: {str(e)}")
-        finally:
-            self._reset_browser_button()
-
-    def _reset_browser_button(self):
-        self.browser_login_btn.setEnabled(True)
-        self.browser_login_btn.setText("Login with Browser")
-
-    def delete_user_by_id(self, user_id):
-        user_info = self.original_config.get(user_id, {})
-        if isinstance(user_info, dict):
-            username = user_info.get("username", f"User_{user_id}")
-        else:
-            username = f"User_{user_id}"
-
-        reply = QMessageBox.question(self, "Confirm Delete",
-                                   f"Are you sure you want to delete user {user_id} ({username})?\n\n"
-                                   f"This action cannot be undone.",
-                                   QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-
-        if reply == QMessageBox.StandardButton.Yes:
-            if user_id in self.original_config:
-
-                if self.selected_user_id == user_id:
-                    self.cancel_edit()
-
-                del self.original_config[user_id]
-                self.refresh_user_list()
-                QMessageBox.information(self, "Success", f"User {user_id} ({username}) deleted successfully!")
-            else:
-                QMessageBox.warning(self, "Error", f"User {user_id} not found in configuration!")
-
-    def save_and_close(self):
-        if self.config_manager.save_users(self.original_config):
-            config_info = self.config_manager.get_config_info()
-            QMessageBox.information(self, "Success",
-                                  f"User configuration saved successfully!\n\n"
-                                  f"Location: {config_info['users_file']}\n"
-                                  f"Backup created in: {config_info['backup_dir']}")
-            self.accept()
-        else:
-            QMessageBox.critical(self, "Error",
-                               "Failed to save user configuration. Please check the logs for details.")
 
 
 class UserManagementDialog(QDialog):
@@ -11359,492 +3661,930 @@ class UserManagementDialog(QDialog):
         return self._manual_launcher
 
 
-class BorderRing(QWidget):
-    """Transparent widget that draws a circular ring and ignores mouse events."""
-    def __init__(self, diameter: int, border_px: int, colour: str, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(diameter, diameter)
+class _AutoActionsMonitorTableModel(QAbstractTableModel):
+    """Virtual monitor table that only creates data for cells Qt is painting."""
+
+    HEADERS = ("User", "Action", "Status", "Next In", "Cooldown", "Context", "Trigger")
+    STATUS_COLORS = {
+        "ready": ModernStyle.SECONDARY,
+        "running": ModernStyle.PRIMARY,
+        "triggered": ModernStyle.PRIMARY,
+        "cooldown": ModernStyle.WARNING,
+        "alert": ModernStyle.WARNING,
+        "waiting": ModernStyle.TEXT_SECONDARY,
+        "blocked": ModernStyle.ERROR,
+        "disabled": ModernStyle.TEXT_SECONDARY,
+        "complete": ModernStyle.SECONDARY,
+    }
 
-        # NEW — tell Qt to honour the stylesheet even with a transparent bg
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-
-        self.setStyleSheet(
-            f"border:{border_px}px solid {colour};"
-            f"border-radius:{diameter//2}px;"
-            "background:transparent;"
-        )
-
-
-class RoundMovieLabel(QLabel):
-    def __init__(self, diameter: int, border_px: int, border_color: str, parent=None):
-        super().__init__(parent)
-        self.setFixedSize(diameter, diameter)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet(
-            f"border:{border_px}px solid {border_color};"
-            f"border-radius:{diameter//2}px;"
-            f"background-color:{ModernStyle.SURFACE};"
-        )
-
-        # ── build a mask that ends halfway through the ring ──────────────
-        half = diameter / 2
-        r    = half - border_px / 1          # 60 − 1.5 = 58.5  (includes border)
-        path = QPainterPath()
-        path.addEllipse(QPointF(half, half), r, r)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
-
-        # inner square you can show safely (used for movie scaling)
-        self._inner_side = int(round(r * 2))   # 117 px
-
-
-def pil_to_pixmap(img: Image.Image) -> QPixmap:
-    """Convert a PIL Image to a detached QPixmap."""
-    if img.mode != "RGB":
-        img = img.convert("RGB")
-    data = img.tobytes("raw", "RGB")
-    qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888)
-    return QPixmap.fromImage(qimg.copy())
-
-
-class _ZoomableScreenshotLabel(QLabel):
-    """Image label that changes display size without losing source coordinates."""
-    zoom_requested = Signal(int, QPoint)
-    MIN_ZOOM_PERCENT = 10
-    MAX_ZOOM_PERCENT = 500
-
-    def __init__(self, pixmap: QPixmap, parent=None):
-        super().__init__(parent)
-        self._source_pixmap = QPixmap(pixmap)
-        self._zoom_percent = 100
-        self.setPixmap(self._source_pixmap)
-        self.setScaledContents(True)
-        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._apply_zoom_size()
-
-    def _apply_zoom_size(self) -> None:
-        width = max(1, round(self._source_pixmap.width() * self._zoom_percent / 100.0))
-        height = max(1, round(self._source_pixmap.height() * self._zoom_percent / 100.0))
-        self.setFixedSize(width, height)
-
-    def set_zoom_percent(self, percent: int) -> None:
-        percent = max(self.MIN_ZOOM_PERCENT, min(self.MAX_ZOOM_PERCENT, int(percent)))
-        if percent == self._zoom_percent:
-            return
-        self._zoom_percent = percent
-        self._apply_zoom_size()
-
-    def zoom_percent(self) -> int:
-        return self._zoom_percent
-
-    def source_size(self) -> QSize:
-        return self._source_pixmap.size()
-
-    def _source_point(self, position: QPointF) -> Tuple[float, float, int, int]:
-        """Map a position on the scaled label to normalized and source pixels."""
-        display_w = max(1, self.width())
-        display_h = max(1, self.height())
-        source_w = max(1, self._source_pixmap.width())
-        source_h = max(1, self._source_pixmap.height())
-
-        display_x = max(0.0, min(float(display_w) - 0.000001, float(position.x())))
-        display_y = max(0.0, min(float(display_h) - 0.000001, float(position.y())))
-        xf = display_x / float(display_w)
-        yf = display_y / float(display_h)
-        source_x = max(0, min(source_w - 1, int(xf * source_w)))
-        source_y = max(0, min(source_h - 1, int(yf * source_h)))
-        return xf, yf, source_x, source_y
-
-    def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            delta = int(event.angleDelta().y())
-            if delta:
-                self.zoom_requested.emit(
-                    1 if delta > 0 else -1,
-                    event.globalPosition().toPoint(),
-                )
-                event.accept()
-                return
-        super().wheelEvent(event)
-
-
-class _PointPickLabel(_ZoomableScreenshotLabel):
-    """Zoomable screenshot label that emits a source-image point."""
-    point_selected = Signal(tuple)
-
-    def __init__(self, pixmap: QPixmap, parent=None):
-        super().__init__(pixmap, parent)
-        self.setCursor(Qt.CursorShape.CrossCursor)
-
-    def mousePressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
-            super().mousePressEvent(event)
-            return
-        self.point_selected.emit(self._source_point(event.position()))
-
-
-class _ScreenshotScrollArea(QScrollArea):
-    """Scroll area that also supports Ctrl+wheel zoom over image margins."""
-    zoom_requested = Signal(int, QPoint)
-
-    def wheelEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            delta = int(event.angleDelta().y())
-            if delta:
-                self.zoom_requested.emit(
-                    1 if delta > 0 else -1,
-                    event.globalPosition().toPoint(),
-                )
-                event.accept()
-                return
-        super().wheelEvent(event)
-
-
-class _ScreenshotSelectorDialog(QDialog):
-    """Common zoom controls and scrolling for screenshot selectors."""
-    ZOOM_STEP = 25
-
-    def __init__(
-        self,
-        pixmap: QPixmap,
-        title: str,
-        hint: str,
-        label_type,
-        parent=None,
-    ):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self._pending_zoom_anchor: Optional[QPoint] = None
-
-        layout = QVBoxLayout(self)
-        hint_label = QLabel(hint)
-        hint_label.setWordWrap(True)
-        hint_label.setStyleSheet(f"color:{ModernStyle.TEXT_SECONDARY};")
-        layout.addWidget(hint_label)
-
-        zoom_row = QHBoxLayout()
-        zoom_row.setSpacing(6)
-        zoom_title = QLabel("Zoom:")
-        zoom_row.addWidget(zoom_title)
-
-        self._zoom_out_button = QPushButton("-")
-        self._zoom_out_button.setToolTip("Zoom out")
-        self._zoom_out_button.setFixedWidth(34)
-        zoom_row.addWidget(self._zoom_out_button)
-
-        self._zoom_slider = QSlider(Qt.Orientation.Horizontal)
-        self._zoom_slider.setRange(
-            _ZoomableScreenshotLabel.MIN_ZOOM_PERCENT,
-            _ZoomableScreenshotLabel.MAX_ZOOM_PERCENT,
-        )
-        self._zoom_slider.setSingleStep(5)
-        self._zoom_slider.setPageStep(self.ZOOM_STEP)
-        self._zoom_slider.setValue(100)
-        self._zoom_slider.setToolTip("Zoom the screenshot from 10% to 500%")
-        zoom_row.addWidget(self._zoom_slider, 1)
-
-        self._zoom_value_label = QLabel("100%")
-        self._zoom_value_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._zoom_value_label.setMinimumWidth(48)
-        zoom_row.addWidget(self._zoom_value_label)
-
-        self._zoom_in_button = QPushButton("+")
-        self._zoom_in_button.setToolTip("Zoom in")
-        self._zoom_in_button.setFixedWidth(34)
-        zoom_row.addWidget(self._zoom_in_button)
-
-        self._zoom_reset_button = QPushButton("100%")
-        self._zoom_reset_button.setToolTip("Reset to actual size")
-        zoom_row.addWidget(self._zoom_reset_button)
-
-        self._zoom_fit_button = QPushButton("Fit")
-        self._zoom_fit_button.setToolTip("Fit the whole screenshot in the window")
-        zoom_row.addWidget(self._zoom_fit_button)
-        layout.addLayout(zoom_row)
-
-        zoom_help = QLabel("Ctrl+mouse wheel zooms toward the cursor. Use the scroll bars to pan while zoomed in.")
-        zoom_help.setStyleSheet(f"color:{ModernStyle.TEXT_SECONDARY};")
-        layout.addWidget(zoom_help)
-
-        self._label = label_type(pixmap, self)
-        self._label.zoom_requested.connect(self._zoom_by_steps)
-
-        self._scroll = _ScreenshotScrollArea()
-        self._scroll.zoom_requested.connect(self._zoom_by_steps)
-        self._scroll.setWidgetResizable(False)
-        self._scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._scroll.setWidget(self._label)
-        layout.addWidget(self._scroll, 1)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-        self._zoom_slider.valueChanged.connect(self._apply_zoom)
-        self._zoom_out_button.clicked.connect(lambda: self._zoom_by_steps(-1))
-        self._zoom_in_button.clicked.connect(lambda: self._zoom_by_steps(1))
-        self._zoom_reset_button.clicked.connect(lambda: self._zoom_slider.setValue(100))
-        self._zoom_fit_button.clicked.connect(self._fit_screenshot)
-
-        try:
-            self.resize(
-                min(max(pixmap.width() + 40, 520), 980),
-                min(max(pixmap.height() + 180, 420), 760),
-            )
-        except Exception:
-            pass
-
-    def _zoom_by_steps(self, steps: int, anchor_global: Optional[QPoint] = None) -> None:
-        direction = 1 if int(steps) > 0 else -1
-        current = int(self._zoom_slider.value())
-        target = max(
-            self._zoom_slider.minimum(),
-            min(self._zoom_slider.maximum(), current + (direction * self.ZOOM_STEP)),
-        )
-        if target == current:
-            self._pending_zoom_anchor = None
-            return
-        self._pending_zoom_anchor = QPoint(anchor_global) if anchor_global is not None else None
-        self._zoom_slider.setValue(target)
-
-    def _apply_zoom(self, percent: int) -> None:
-        old_width = max(1, self._label.width())
-        old_height = max(1, self._label.height())
-        viewport = self._scroll.viewport()
-        h_bar = self._scroll.horizontalScrollBar()
-        v_bar = self._scroll.verticalScrollBar()
-        anchor_global = self._pending_zoom_anchor
-        self._pending_zoom_anchor = None
-
-        anchor_viewport: Optional[QPoint] = None
-        if anchor_global is not None:
-            anchor_label = self._label.mapFromGlobal(anchor_global)
-            anchor_viewport = viewport.mapFromGlobal(anchor_global)
-            anchor_x = max(0.0, min(1.0, anchor_label.x() / float(old_width)))
-            anchor_y = max(0.0, min(1.0, anchor_label.y() / float(old_height)))
-        else:
-            anchor_x = (
-                (h_bar.value() + (viewport.width() / 2.0)) / float(old_width)
-                if old_width > viewport.width()
-                else 0.5
-            )
-            anchor_y = (
-                (v_bar.value() + (viewport.height() / 2.0)) / float(old_height)
-                if old_height > viewport.height()
-                else 0.5
-            )
-
-        percent = int(percent)
-        self._zoom_value_label.setText(f"{percent}%")
-        self._label.set_zoom_percent(percent)
-
-        def _restore_anchor() -> None:
-            if int(self._zoom_slider.value()) != percent:
-                return
-            if anchor_viewport is None:
-                h_bar.setValue(round((anchor_x * self._label.width()) - (viewport.width() / 2.0)))
-                v_bar.setValue(round((anchor_y * self._label.height()) - (viewport.height() / 2.0)))
-                return
-
-            label_origin = self._label.mapTo(viewport, QPoint(0, 0))
-            anchored_x = label_origin.x() + (anchor_x * self._label.width())
-            anchored_y = label_origin.y() + (anchor_y * self._label.height())
-            h_bar.setValue(h_bar.value() + round(anchored_x - anchor_viewport.x()))
-            v_bar.setValue(v_bar.value() + round(anchored_y - anchor_viewport.y()))
-
-        # Resize events normally update the scroll ranges synchronously. Restore
-        # now for rapid wheel input, then once more after layout as a safeguard.
-        _restore_anchor()
-        QTimer.singleShot(0, _restore_anchor)
-
-    def _fit_screenshot(self) -> None:
-        source_size = self._label.source_size()
-        if source_size.width() <= 0 or source_size.height() <= 0:
-            return
-        viewport_size = self._scroll.viewport().size()
-        width_ratio = max(1, viewport_size.width() - 4) / float(source_size.width())
-        height_ratio = max(1, viewport_size.height() - 4) / float(source_size.height())
-        fit_percent = round(min(width_ratio, height_ratio) * 100.0)
-        self._zoom_slider.setValue(
-            max(
-                _ZoomableScreenshotLabel.MIN_ZOOM_PERCENT,
-                min(_ZoomableScreenshotLabel.MAX_ZOOM_PERCENT, fit_percent),
-            )
-        )
-
-
-class PointPickDialog(_ScreenshotSelectorDialog):
-    """Modal dialog that lets the user pick a single point on a screenshot."""
-
-    def __init__(self, pixmap: QPixmap, title: str, parent=None):
-        self._point: Optional[Tuple[float, float, int, int]] = None
-        super().__init__(
-            pixmap,
-            title,
-            "Click on the screenshot to select the coordinate.",
-            _PointPickLabel,
-            parent,
-        )
-        self._label.point_selected.connect(self._on_point_selected)
-
-    def _on_point_selected(self, point: tuple):
-        try:
-            xf, yf, px, py = point
-            self._point = (float(xf), float(yf), int(px), int(py))
-        except Exception:
-            self._point = None
-        if self._point is not None:
-            self.accept()
-
-    def selected_point(self) -> Optional[Tuple[float, float, int, int]]:
-        return self._point
-
-
-class _SelectableLabel(_ZoomableScreenshotLabel):
-    """Zoomable screenshot label that exposes a drag-to-select ROI signal."""
-    roi_selected = Signal(tuple)
-
-    def __init__(self, pixmap: QPixmap, parent=None):
-        super().__init__(pixmap, parent)
-        self.setCursor(Qt.CursorShape.CrossCursor)
-        self._rubber = QRubberBand(QRubberBand.Shape.Rectangle, self)
-        self._origin: Optional[QPointF] = None
-
-    def set_zoom_percent(self, percent: int) -> None:
-        self._origin = None
-        self._rubber.hide()
-        self._rubber.setGeometry(QRect())
-        super().set_zoom_percent(percent)
-
-    def mousePressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
-            super().mousePressEvent(event)
-            return
-        self._origin = event.position()
-        self._rubber.setGeometry(QRect(self._origin.toPoint(), QSize()))
-        self._rubber.show()
-
-    def mouseMoveEvent(self, event):
-        if self._origin is None:
-            return
-        current = event.position().toPoint()
-        rect = QRect(self._origin.toPoint(), current).normalized()
-        self._rubber.setGeometry(rect)
-
-    def mouseReleaseEvent(self, event):
-        if self._origin is None:
-            return
-        current = event.position()
-        origin = self._origin
-        self._rubber.hide()
-        self._rubber.setGeometry(QRect())
-
-        self._origin = None
-        left = max(0.0, min(float(self.width()), min(origin.x(), current.x())))
-        top = max(0.0, min(float(self.height()), min(origin.y(), current.y())))
-        right = max(0.0, min(float(self.width()), max(origin.x(), current.x())))
-        bottom = max(0.0, min(float(self.height()), max(origin.y(), current.y())))
-        selection_width = right - left
-        selection_height = bottom - top
-        if selection_width < 2.0 or selection_height < 2.0:
-            return
-
-        w = max(1, self.width())
-        h = max(1, self.height())
-        roi = (left / w, top / h, selection_width / w, selection_height / h)
-        self.roi_selected.emit(roi)
-
-
-class ROICropDialog(_ScreenshotSelectorDialog):
-    """Modal dialog that lets the user pick a chat ROI."""
-    def __init__(self, pixmap: QPixmap, parent=None, *, title: str = "Select Chat Area", hint: str = "Drag to draw the chat box. Release to save."):
-        self._roi: Optional[Tuple[float, float, float, float]] = None
-        super().__init__(pixmap, title, hint, _SelectableLabel, parent)
-        self._label.roi_selected.connect(self._on_roi_selected)
-
-    def _on_roi_selected(self, roi: Tuple[float, float, float, float]):
-        self._roi = roi
-        self.accept()
-
-    def selected_roi(self) -> Optional[Tuple[float, float, float, float]]:
-        return self._roi
-
-
-class OCRAlertStopDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._drag_offset: Optional[QPoint] = None
-        self.setWindowTitle("OCR Alert")
-        self.setModal(False)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
+        self._rows: List[Dict[str, Any]] = []
+        self._sort_column = 0
+        self._sort_order = Qt.SortOrder.AscendingOrder
+
+    @staticmethod
+    def _duration_text(seconds) -> str:
+        try:
+            value = max(0.0, float(seconds or 0.0))
+        except Exception:
+            value = 0.0
+        if value <= 0.0:
+            return "-"
+        total = int(value + 0.999)
+        hours, rem = divmod(total, 3600)
+        minutes, secs = divmod(rem, 60)
+        if hours:
+            return f"{hours:d}:{minutes:02d}:{secs:02d}"
+        return f"{minutes:d}:{secs:02d}"
+
+    @staticmethod
+    def _trigger_text(row: Dict[str, Any]) -> str:
+        trigger_type = str(row.get("trigger_type") or "normal")
+        if trigger_type == "ocr_filter":
+            return f"OCR ({len(row.get('trigger_filter_ids') or [])})"
+        if trigger_type == "merchant":
+            return f"Merchant ({len(row.get('trigger_merchants') or [])})"
+        if trigger_type == "action_row":
+            return "Action row"
+        return "Normal"
+
+    @staticmethod
+    def _context_text(row: Dict[str, Any]) -> str:
+        biome = str(row.get("biome") or "").strip()
+        try:
+            pid = int(row.get("pid", 0) or 0)
+        except Exception:
+            pid = 0
+        parts = []
+        if biome:
+            parts.append(biome)
+        if pid > 0:
+            parts.append(f"PID {pid}")
+        return "  /  ".join(parts) or "No window"
+
+    def _display_value(self, row: Dict[str, Any], column: int):
+        if column == 0:
+            return str(row.get("username") or row.get("uid") or "")
+        if column == 1:
+            return str(row.get("action_name") or "")
+        if column == 2:
+            return str(row.get("status_detail") or "")
+        if column == 3:
+            if str(row.get("status") or "") == "ready":
+                return "Now"
+            return self._duration_text(row.get("remaining_s"))
+        if column == 4:
+            return self._duration_text(row.get("cooldown_s"))
+        if column == 5:
+            return self._context_text(row)
+        if column == 6:
+            return self._trigger_text(row)
+        return ""
+
+    def _sort_value(self, row: Dict[str, Any], column: int):
+        if column == 3:
+            try:
+                remaining = float(row.get("remaining_s", 0.0) or 0.0)
+            except Exception:
+                remaining = 0.0
+            if str(row.get("status") or "") == "ready":
+                return 0.0
+            return remaining if remaining > 0.0 else float("inf")
+        if column == 4:
+            try:
+                return float(row.get("cooldown_s", 0.0) or 0.0)
+            except Exception:
+                return 0.0
+        return str(self._display_value(row, column)).casefold()
+
+    def set_rows(self, rows) -> None:
+        ordered = list(rows or [])
+        ordered.sort(
+            key=lambda row: self._sort_value(row, self._sort_column),
+            reverse=self._sort_order == Qt.SortOrder.DescendingOrder,
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setObjectName("ocrAlertStopWindow")
-        self.setMinimumWidth(220)
+        self.beginResetModel()
+        self._rows = ordered
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if (
+            role == Qt.ItemDataRole.DisplayRole
+            and orientation == Qt.Orientation.Horizontal
+            and 0 <= int(section) < len(self.HEADERS)
+        ):
+            return self.HEADERS[int(section)]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._rows)):
+            return None
+        row = self._rows[index.row()]
+        column = index.column()
+
+        if role == Qt.ItemDataRole.DisplayRole:
+            return self._display_value(row, column)
+
+        if role == Qt.ItemDataRole.ForegroundRole and column == 2:
+            color = self.STATUS_COLORS.get(
+                str(row.get("status") or ""),
+                ModernStyle.TEXT_PRIMARY,
+            )
+            return QBrush(QColor(color))
+
+        if role == Qt.ItemDataRole.FontRole and column == 2:
+            font = QFont()
+            font.setBold(True)
+            return font
+
+        if role != Qt.ItemDataRole.ToolTipRole:
+            return None
+
+        uid = str(row.get("uid") or "")
+        if column == 0:
+            return f"User ID: {uid}"
+        if column == 1:
+            mode = str(row.get("repeat_mode") or "repeat")
+            if mode == "once_per_pid":
+                mode_text = "Once / PID"
+            elif mode == "count":
+                mode_text = f"Max {int(row.get('repeat_count', 1) or 1)} / startup"
+            elif mode == "count_per_trigger":
+                mode_text = f"x{int(row.get('repeat_count', 1) or 1)} / trigger"
+            else:
+                mode_text = "Repeat"
+            allowed_biomes = list(row.get("allowed_biomes") or [])
+            return (
+                f"Action row {int(row.get('action_index', 0) or 0) + 1}\n"
+                f"Mode: {mode_text}\n"
+                f"Cooldown: {self._duration_text(row.get('cooldown_s'))}\n"
+                f"Startup delay: {self._duration_text(row.get('startup_delay_s'))}\n"
+                f"Biomes: {', '.join(allowed_biomes) if allowed_biomes else 'Any'}"
+            )
+        if column == 5:
+            menu_state = row.get("in_menu")
+            if menu_state is True:
+                menu_text = "In menu"
+            elif menu_state is False:
+                menu_text = "Out of menu"
+            else:
+                menu_text = "Menu state unknown"
+            return f"User ID: {uid}\n{menu_text}"
+        if column == 6:
+            last_trigger_at = float(row.get("last_trigger_at", 0.0) or 0.0)
+            last_trigger_text = (
+                self._duration_text(max(0.0, time.time() - last_trigger_at)) + " ago"
+                if last_trigger_at > 0.0
+                else "-"
+            )
+            trigger_type = str(row.get("trigger_type") or "normal")
+            if trigger_type == "ocr_filter":
+                filter_ids = list(row.get("trigger_filter_ids") or [])
+                return (
+                    "OCR filters: "
+                    + (", ".join(str(value) for value in filter_ids) if filter_ids else "None")
+                    + f"\nLast trigger: {last_trigger_text}"
+                )
+            if trigger_type == "merchant":
+                merchants = list(row.get("trigger_merchants") or [])
+                return (
+                    "Merchants: "
+                    + (", ".join(str(value) for value in merchants) if merchants else "None")
+                    + f"\nLast trigger: {last_trigger_text}"
+                )
+            return "Runs without an event trigger."
+        return None
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
+        if not 0 <= int(column) < len(self.HEADERS):
+            return
+        self._sort_column = int(column)
+        self._sort_order = order
+        self.layoutAboutToBeChanged.emit()
+        self._rows.sort(
+            key=lambda row: self._sort_value(row, self._sort_column),
+            reverse=self._sort_order == Qt.SortOrder.DescendingOrder,
+        )
+        self.layoutChanged.emit()
+
+
+class _AutoActionsMonitorHeader(QHeaderView):
+    def sectionSizeFromContents(self, logical_index):
+        size = super().sectionSizeFromContents(logical_index)
+        # Every column can become the active sort column, so permanently reserve
+        # room for the gap and 8 px direction arrow instead of resizing on click.
+        return QSize(max(90, size.width() + 18), max(36, size.height()))
+
+    def paintSection(self, painter, rect, logical_index):
+        if not rect.isValid():
+            return
+
+        painter.save()
+        try:
+            painter.fillRect(rect, QColor(ModernStyle.SURFACE_VARIANT))
+            painter.setPen(QPen(QColor(ModernStyle.BORDER), 1))
+            painter.drawLine(rect.topRight(), rect.bottomRight())
+            painter.drawLine(rect.bottomLeft(), rect.bottomRight())
+
+            label = self.model().headerData(
+                logical_index,
+                self.orientation(),
+                Qt.ItemDataRole.DisplayRole,
+            )
+            label = str(label or "")
+
+            font = painter.font()
+            font.setBold(True)
+            painter.setFont(font)
+            metrics = painter.fontMetrics()
+
+            is_sorted = (
+                self.isSortIndicatorShown()
+                and logical_index == self.sortIndicatorSection()
+            )
+            arrow_width = 8 if is_sorted else 0
+            arrow_gap = 5 if is_sorted else 0
+            text_limit = max(0, rect.width() - 20 - arrow_width - arrow_gap)
+            visible_label = metrics.elidedText(
+                label,
+                Qt.TextElideMode.ElideRight,
+                text_limit,
+            )
+            text_width = metrics.horizontalAdvance(visible_label)
+            content_width = text_width + arrow_gap + arrow_width
+            start_x = rect.x() + max(8, (rect.width() - content_width) // 2)
+
+            painter.setPen(QColor(ModernStyle.TEXT_PRIMARY))
+            text_rect = QRect(
+                int(start_x),
+                rect.y(),
+                int(text_width),
+                rect.height(),
+            )
+            painter.drawText(
+                text_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                visible_label,
+            )
+
+            if is_sorted:
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                arrow_x = float(start_x + text_width + arrow_gap)
+                center_y = float(rect.center().y())
+                arrow = QPainterPath()
+                if self.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder:
+                    arrow.moveTo(arrow_x, center_y + 2.5)
+                    arrow.lineTo(arrow_x + 4.0, center_y - 2.5)
+                    arrow.lineTo(arrow_x + 8.0, center_y + 2.5)
+                else:
+                    arrow.moveTo(arrow_x, center_y - 2.5)
+                    arrow.lineTo(arrow_x + 4.0, center_y + 2.5)
+                    arrow.lineTo(arrow_x + 8.0, center_y - 2.5)
+                arrow.closeSubpath()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(ModernStyle.TEXT_SECONDARY))
+                painter.drawPath(arrow)
+        finally:
+            painter.restore()
+
+
+class _AutoActionsMonitorDialog(QDialog):
+    _snapshot_result = Signal(object, object)
+
+    def __init__(self, snapshot_provider, parent=None):
+        super().__init__(parent)
+        self._snapshot_provider = snapshot_provider
+        self.setObjectName("autoActionsMonitor")
+        self.setWindowTitle("Auto Actions Monitor")
+        self.resize(1040, 600)
+        self.setMinimumSize(800, 440)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
         self.setStyleSheet(
             f"""
-            QDialog#ocrAlertStopWindow {{
+            QDialog#autoActionsMonitor {{
+                background-color: {ModernStyle.BACKGROUND};
+                color: {ModernStyle.TEXT_PRIMARY};
+            }}
+            QDialog#autoActionsMonitor QLabel {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background: transparent;
+            }}
+            QDialog#autoActionsMonitor QLabel[monitorRole="subtitle"],
+            QDialog#autoActionsMonitor QLabel[monitorRole="muted"] {{
+                color: {ModernStyle.TEXT_SECONDARY};
+            }}
+            QDialog#autoActionsMonitor QLabel[monitorRole="stat"] {{
                 background-color: {ModernStyle.SURFACE};
                 border: 1px solid {ModernStyle.BORDER};
-                border-radius: 10px;
+                border-radius: 9px;
+                padding: 10px 12px;
+                min-width: 112px;
             }}
-            QLabel#ocrAlertTitle {{
+            QDialog#autoActionsMonitor QLabel[monitorRole="empty"] {{
+                color: {ModernStyle.TEXT_SECONDARY};
+                background-color: {ModernStyle.SURFACE};
+                border: 1px dashed {ModernStyle.BORDER};
+                border-radius: 10px;
+                padding: 24px;
+            }}
+            QDialog#autoActionsMonitor QLineEdit,
+            QDialog#autoActionsMonitor QComboBox {{
                 color: {ModernStyle.TEXT_PRIMARY};
                 background-color: {ModernStyle.SURFACE};
-                font-weight: 600;
+                border: 1px solid {ModernStyle.BORDER};
+                border-radius: 7px;
+                padding: 7px 10px;
+                min-height: 22px;
             }}
-            QPushButton#ocrAlertStopButton {{
-                background-color: {ModernStyle.PRIMARY};
-                color: white;
+            QDialog#autoActionsMonitor QLineEdit:focus,
+            QDialog#autoActionsMonitor QComboBox:focus {{
+                border-color: {ModernStyle.PRIMARY};
+            }}
+            QDialog#autoActionsMonitor QComboBox::drop-down {{
                 border: none;
-                border-radius: 6px;
-                padding: 4px 12px;
+                width: 24px;
+            }}
+            QDialog#autoActionsMonitor QComboBox QAbstractItemView {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.SURFACE};
+                border: 1px solid {ModernStyle.BORDER};
+                selection-background-color: {ModernStyle.PRIMARY_VARIANT};
+                outline: none;
+            }}
+            QDialog#autoActionsMonitor QPushButton {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.PRIMARY};
+                border: 1px solid {ModernStyle.PRIMARY};
+                border-radius: 7px;
+                padding: 7px 14px;
+                min-height: 22px;
                 font-weight: 600;
             }}
-            QPushButton#ocrAlertStopButton:hover {{
+            QDialog#autoActionsMonitor QPushButton:hover {{
                 background-color: {ModernStyle.PRIMARY_VARIANT};
+                border-color: {ModernStyle.PRIMARY_VARIANT};
+            }}
+            QDialog#autoActionsMonitor QPushButton[kind="secondary"] {{
+                background-color: {ModernStyle.SURFACE_VARIANT};
+                border-color: {ModernStyle.BORDER};
+            }}
+            QDialog#autoActionsMonitor QPushButton[kind="secondary"]:hover {{
+                background-color: {ModernStyle.SURFACE};
+                border-color: {ModernStyle.PRIMARY};
+            }}
+            QDialog#autoActionsMonitor QTableView {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.SURFACE};
+                alternate-background-color: {ModernStyle.SURFACE};
+                border: 1px solid {ModernStyle.BORDER};
+                border-radius: 10px;
+                gridline-color: transparent;
+                selection-background-color: {ModernStyle.PRIMARY_VARIANT};
+                selection-color: {ModernStyle.TEXT_PRIMARY};
+                outline: none;
+            }}
+            QDialog#autoActionsMonitor QTableView::item {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: transparent;
+                border-bottom: 1px solid {ModernStyle.BORDER};
+                padding: 7px 9px;
+            }}
+            QDialog#autoActionsMonitor QTableView::item:selected {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.PRIMARY_VARIANT};
+            }}
+            QDialog#autoActionsMonitor QHeaderView::section {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.SURFACE_VARIANT};
+                border: none;
+                border-right: 1px solid {ModernStyle.BORDER};
+                padding: 9px 10px;
+                font-weight: 700;
+            }}
+            QDialog#autoActionsMonitor QScrollBar:vertical {{
+                background-color: {ModernStyle.SURFACE};
+                border: none;
+                width: 11px;
+                margin: 2px;
+            }}
+            QDialog#autoActionsMonitor QScrollBar::handle:vertical {{
+                background-color: {ModernStyle.SURFACE_VARIANT};
+                border-radius: 5px;
+                min-height: 28px;
+            }}
+            QDialog#autoActionsMonitor QScrollBar::add-line:vertical,
+            QDialog#autoActionsMonitor QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            QToolTip {{
+                color: {ModernStyle.TEXT_PRIMARY};
+                background-color: {ModernStyle.SURFACE_VARIANT};
+                border: 1px solid {ModernStyle.BORDER};
+                padding: 6px;
             }}
             """
         )
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(8)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
 
-        self.title_label = QLabel("Stop OCR Alert")
-        self.title_label.setObjectName("ocrAlertTitle")
-        self.title_label.setCursor(Qt.CursorShape.SizeAllCursor)
-        layout.addWidget(self.title_label, 1)
+        title = QLabel("Auto Actions Monitor")
+        title.setStyleSheet("font-size: 18px; font-weight: 700;")
+        layout.addWidget(title)
+        subtitle = QLabel(
+            "Choose a user or action to narrow the view. Click any column header to sort; hover rows for details."
+        )
+        subtitle.setProperty("monitorRole", "subtitle")
+        layout.addWidget(subtitle)
 
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setObjectName("ocrAlertStopButton")
-        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        layout.addWidget(self.stop_btn)
+        stats = QHBoxLayout()
+        stats.setSpacing(8)
+        self.engine_stat = QLabel()
+        self.users_stat = QLabel()
+        self.active_stat = QLabel()
+        self.attention_stat = QLabel()
+        for label in (self.engine_stat, self.users_stat, self.active_stat, self.attention_stat):
+            label.setProperty("monitorRole", "stat")
+            stats.addWidget(label)
+        stats.addStretch()
+        layout.addLayout(stats)
 
-    def mousePressEvent(self, event):
+        browse_controls = QHBoxLayout()
+        browse_controls.setSpacing(8)
+        browse_label = QLabel("Browse by:")
+        browse_label.setProperty("monitorRole", "muted")
+        browse_controls.addWidget(browse_label)
+        self.browse_mode = QComboBox()
+        self.browse_mode.setMinimumWidth(160)
+        self.browse_mode.addItem("User → Actions", "user")
+        self.browse_mode.addItem("Action → Users", "action")
+        browse_controls.addWidget(self.browse_mode)
+        self.browse_selection = QComboBox()
+        self.browse_selection.setMinimumWidth(280)
+        browse_controls.addWidget(self.browse_selection)
+        self.browse_hint = QLabel()
+        self.browse_hint.setProperty("monitorRole", "muted")
+        browse_controls.addWidget(self.browse_hint, 1)
+        layout.addLayout(browse_controls)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("Search users or actions...")
+        self.filter_edit.setClearButtonEnabled(True)
+        controls.addWidget(self.filter_edit, 1)
+        self.status_filter = QComboBox()
+        self.status_filter.setMinimumWidth(160)
+        self.status_filter.addItem("All statuses", "all")
+        self.status_filter.addItem("Needs attention", "attention")
+        self.status_filter.addItem("Running / queued", "active")
+        self.status_filter.addItem("On cooldown", "cooldown")
+        self.status_filter.addItem("Ready", "ready")
+        self.status_filter.addItem("Waiting", "waiting")
+        self.status_filter.addItem("Completed", "complete")
+        controls.addWidget(self.status_filter)
+        refresh_btn = QPushButton("Refresh Now")
+        refresh_btn.setProperty("kind", "secondary")
+        refresh_btn.clicked.connect(self.refresh)
+        controls.addWidget(refresh_btn)
+        layout.addLayout(controls)
+
+        self.table = QTableView()
+        self._table_model = _AutoActionsMonitorTableModel(self.table)
+        self.table.setModel(self._table_model)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setAlternatingRowColors(False)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(38)
+        header = _AutoActionsMonitorHeader(Qt.Orientation.Horizontal, self.table)
+        self.table.setHorizontalHeader(header)
+        header.setSectionsClickable(True)
+        header.setHighlightSections(False)
+        header.setMinimumSectionSize(90)
+        header.setResizeContentsPrecision(100)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setSortingEnabled(True)
+        self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(0, Qt.SortOrder.AscendingOrder)
+        layout.addWidget(self.table, 1)
+
+        self.empty_label = QLabel()
+        self.empty_label.setProperty("monitorRole", "empty")
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_label.setMinimumHeight(160)
+        self.empty_label.hide()
+        layout.addWidget(self.empty_label, 1)
+
+        footer = QHBoxLayout()
+        self.updated_label = QLabel()
+        self.updated_label.setProperty("monitorRole", "muted")
+        footer.addWidget(self.updated_label)
+        footer.addStretch()
+        close_btn = QPushButton("Close")
+        close_btn.setProperty("kind", "secondary")
+        close_btn.clicked.connect(self.close)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+        self._latest_snapshot = {}
+        self._browse_choices_signature = None
+        self._snapshot_in_flight = False
+        self._snapshot_result.connect(self._on_snapshot_result)
+        self.browse_mode.currentIndexChanged.connect(self._on_browse_mode_changed)
+        self.browse_selection.currentIndexChanged.connect(self._populate_table)
+        self.filter_edit.textChanged.connect(self._populate_table)
+        self.status_filter.currentIndexChanged.connect(self._populate_table)
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(1000)
+        self._refresh_timer.timeout.connect(self.refresh)
+        self._refresh_timer.start()
+        self.engine_stat.setText("Loading...")
+        self.users_stat.setText("Loading...")
+        self.active_stat.setText("Loading...")
+        self.attention_stat.setText("Loading...")
+        self.empty_label.setText("Loading monitor data...")
+        self.table.hide()
+        self.empty_label.show()
+        self.refresh()
+
+    def _on_browse_mode_changed(self, *_):
+        self._refresh_browse_choices()
+        self._populate_table()
+
+    def _refresh_browse_choices(self):
+        rows = list((self._latest_snapshot or {}).get("rows") or [])
+        mode = str(self.browse_mode.currentData() or "user")
+        previous = self.browse_selection.currentData()
+        if mode == "action":
+            actions = {}
+            for row in rows:
+                try:
+                    action_index = int(row.get("action_index", 0) or 0)
+                except Exception:
+                    action_index = 0
+                actions.setdefault(action_index, str(row.get("action_name") or f"Action {action_index + 1}"))
+            choices = tuple(
+                sorted(
+                    actions.items(),
+                    key=lambda entry: (str(entry[1]).casefold(), int(entry[0])),
+                )
+            )
+            self.browse_hint.setText("Choose an action to view its users.")
+        else:
+            users = {}
+            for row in rows:
+                uid = str(row.get("uid") or "").strip()
+                if uid:
+                    users.setdefault(uid, str(row.get("username") or uid))
+            choices = tuple(
+                sorted(
+                    users.items(),
+                    key=lambda entry: (str(entry[1]).casefold(), str(entry[0])),
+                )
+            )
+            self.browse_hint.setText("Choose a user to view their actions.")
+
+        signature = (mode, choices)
+        if signature == self._browse_choices_signature:
+            return
+        self._browse_choices_signature = signature
+        self.browse_selection.blockSignals(True)
         try:
-            if event.button() == Qt.MouseButton.LeftButton:
-                self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self.browse_selection.clear()
+            if mode == "action":
+                self.browse_selection.addItem("All actions", -1)
+                for action_index, action_name in choices:
+                    self.browse_selection.addItem(f"#{action_index + 1}  {action_name}", action_index)
+            else:
+                self.browse_selection.addItem("All users", "")
+                for uid, username in choices:
+                    self.browse_selection.addItem(username, uid)
+                    item_index = self.browse_selection.count() - 1
+                    self.browse_selection.setItemData(
+                        item_index,
+                        f"User ID: {uid}",
+                        Qt.ItemDataRole.ToolTipRole,
+                    )
+
+            selected_index = self.browse_selection.findData(previous)
+            self.browse_selection.setCurrentIndex(selected_index if selected_index >= 0 else 0)
+        finally:
+            self.browse_selection.blockSignals(False)
+
+    @staticmethod
+    def _duration_text(seconds) -> str:
+        try:
+            value = max(0.0, float(seconds or 0.0))
         except Exception:
-            self._drag_offset = None
-        super().mousePressEvent(event)
+            value = 0.0
+        if value <= 0.0:
+            return "-"
+        total = int(value + 0.999)
+        hours, rem = divmod(total, 3600)
+        minutes, secs = divmod(rem, 60)
+        if hours:
+            return f"{hours:d}:{minutes:02d}:{secs:02d}"
+        return f"{minutes:d}:{secs:02d}"
 
-    def mouseMoveEvent(self, event):
-        if self._drag_offset is not None:
+    def refresh(self, *_):
+        # Coalesce timer ticks and manual refreshes while a large snapshot is
+        # being built. The Auto-Actions providers are already designed for use
+        # by the engine's worker thread, so collection does not belong on Qt's
+        # event loop.
+        if self._snapshot_in_flight:
+            return
+        self._snapshot_in_flight = True
+        provider = self._snapshot_provider
+
+        def _collect_snapshot() -> None:
             try:
-                self.move(event.globalPosition().toPoint() - self._drag_offset)
-            except Exception:
+                snapshot = provider() or {}
+                error = None
+            except Exception as exc:
+                snapshot = None
+                error = str(exc)
+            try:
+                self._snapshot_result.emit(snapshot, error)
+            except RuntimeError:
+                # The dialog may have closed while collection was in flight.
                 pass
-        super().mouseMoveEvent(event)
 
-    def mouseReleaseEvent(self, event):
-        self._drag_offset = None
-        super().mouseReleaseEvent(event)
+        QThreadPool.globalInstance().start(_FunctionRunnable(_collect_snapshot))
+
+    def _on_snapshot_result(self, snapshot, error):
+        self._snapshot_in_flight = False
+        if error is not None:
+            self.engine_stat.setText(
+                f"<span style='color:{ModernStyle.ERROR}; font-weight:700;'>Unavailable</span><br>"
+                "<span style='color:{0};'>Engine</span>".format(ModernStyle.TEXT_SECONDARY)
+            )
+            self.empty_label.setText(f"Monitor data is unavailable.\n{error}")
+            self.table.hide()
+            self.empty_label.show()
+            return
+        snapshot = snapshot or {}
+        self._latest_snapshot = snapshot
+        self._refresh_browse_choices()
+        running = bool(snapshot.get("engine_running", False))
+        enabled = bool(snapshot.get("enabled", False))
+        users = int(snapshot.get("selected_user_count", 0) or 0)
+        rows = list(snapshot.get("rows") or [])
+        active = sum(
+            1
+            for row in rows
+            if str(row.get("status") or "") in {"running", "triggered", "alert"}
+            or str(row.get("status_detail") or "") == "Action queued"
+        )
+        attention = sum(
+            1
+            for row in rows
+            if str(row.get("status") or "") == "blocked"
+        )
+
+        def _stat(label, value, color):
+            return (
+                f"<span style='color:{color}; font-size:15px; font-weight:700;'>{value}</span><br>"
+                f"<span style='color:{ModernStyle.TEXT_SECONDARY};'>{label}</span>"
+            )
+
+        engine_value = "Running" if running and enabled else ("Disabled" if running else "Stopped")
+        engine_color = ModernStyle.SECONDARY if running and enabled else ModernStyle.WARNING
+        self.engine_stat.setText(_stat("Engine", engine_value, engine_color))
+        self.users_stat.setText(_stat("Selected users", users, ModernStyle.TEXT_PRIMARY))
+        self.active_stat.setText(_stat("Active / queued", active, ModernStyle.PRIMARY))
+        self.attention_stat.setText(
+            _stat(
+                "Needs attention",
+                attention,
+                ModernStyle.ERROR if attention else ModernStyle.SECONDARY,
+            )
+        )
+        self.updated_label.setText(f"Updated {datetime.now().strftime('%H:%M:%S')}")
+        self._populate_table()
+
+    def _populate_table(self, *_):
+        rows = list((self._latest_snapshot or {}).get("rows") or [])
+        browse_mode = str(self.browse_mode.currentData() or "user")
+        browse_value = self.browse_selection.currentData()
+        if browse_mode == "action":
+            try:
+                action_index_filter = int(browse_value)
+            except Exception:
+                action_index_filter = -1
+            if action_index_filter >= 0:
+                rows = [
+                    row
+                    for row in rows
+                    if int(row.get("action_index", -1) or 0) == action_index_filter
+                ]
+        else:
+            uid_filter = str(browse_value or "").strip()
+            if uid_filter:
+                rows = [
+                    row
+                    for row in rows
+                    if str(row.get("uid") or "").strip() == uid_filter
+                ]
+
+        needle = self.filter_edit.text().strip().lower()
+        if needle:
+            rows = [
+                row
+                for row in rows
+                if needle
+                in " ".join(
+                    [
+                        str(row.get("username") or ""),
+                        str(row.get("uid") or ""),
+                        str(row.get("action_name") or ""),
+                        str(row.get("status_detail") or ""),
+                        str(row.get("biome") or ""),
+                        str(row.get("pid") or ""),
+                    ]
+                ).lower()
+            ]
+
+        status_filter = str(self.status_filter.currentData() or "all")
+        status_groups = {
+            "attention": {"blocked"},
+            "active": {"running", "triggered", "alert"},
+            "cooldown": {"cooldown"},
+            "ready": {"ready"},
+            "waiting": {"waiting"},
+            "complete": {"complete"},
+        }
+        allowed_statuses = status_groups.get(status_filter)
+        if allowed_statuses is not None:
+            rows = [
+                row
+                for row in rows
+                if (
+                    str(row.get("status") or "") in allowed_statuses
+                    and not (
+                        status_filter == "waiting"
+                        and str(row.get("status_detail") or "") == "Action queued"
+                    )
+                )
+                or (
+                    status_filter == "active"
+                    and str(row.get("status_detail") or "") == "Action queued"
+                )
+            ]
+
+        if not rows:
+            has_configured_rows = bool((self._latest_snapshot or {}).get("rows"))
+            if has_configured_rows:
+                if browse_mode == "action" and int(action_index_filter) >= 0:
+                    self.empty_label.setText("No users match this action and the current filters.")
+                elif browse_mode == "user" and uid_filter:
+                    self.empty_label.setText("No actions match this user and the current filters.")
+                else:
+                    self.empty_label.setText("No user actions match the current filters.")
+            else:
+                self.empty_label.setText(
+                    "Nothing to monitor yet.\nSelect users and add enabled action rows in Auto Actions."
+                )
+            self.table.hide()
+            self.empty_label.show()
+            return
+
+        self.empty_label.hide()
+        self.table.show()
+        self._table_model.set_rows(rows)
+
+
+class BESEventHoldsWidget(QGroupBox):
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__("Biome / Merchant / Event Hold BES", parent)
+        self.setObjectName("besEventHolds")
+        self.setStyleSheet("""
+            QGroupBox#besEventHolds QTableWidget {
+                background: #202020; alternate-background-color: #292929;
+                color: #fafafa; gridline-color: #383838;
+            }
+            QGroupBox#besEventHolds QTableWidget::item { padding: 0 12px; }
+            QGroupBox#besEventHolds QWidget[cellContainer="true"] { background: transparent; }
+            QGroupBox#besEventHolds QCheckBox[tableToggle="true"] {
+                background: transparent; margin: 0; padding: 0; spacing: 0;
+            }
+            QGroupBox#besEventHolds QCheckBox[tableToggle="true"]::indicator {
+                width: 18px; height: 18px; border: 2px solid #71717a;
+                border-radius: 4px; background: #27272a;
+            }
+            QGroupBox#besEventHolds QCheckBox[tableToggle="true"]::indicator:checked {
+                background: #6366f1; border-color: #818cf8;
+            }
+            QGroupBox#besEventHolds QCheckBox[tableToggle="true"]::indicator:disabled {
+                background: #27272a; border-color: #3f3f46;
+            }
+        """)
+        layout = QVBoxLayout(self)
+        self.enabled = QCheckBox("Enable biome / merchant / event holds")
+        layout.addWidget(self.enabled)
+        hint = QLabel("Keep the finder account unthrottled for selected events. "
+                      "Biomes use their catalog timer; merchants are held for 3 minutes; "
+                      "Sinister S and Sinister P are held for 5 minutes. BES must be enabled.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+        self.checkboxes = {}
+        self.tables = {}
+        self._timed_events = set()
+        self._extra_events = {}
+        for category, title in (("Biome", "Biomes"), ("Merchant", "Merchants"), ("Event", "Events")):
+            page = QWidget()
+            page_layout = QVBoxLayout(page)
+            buttons = QHBoxLayout()
+            buttons.addStretch()
+            for caption, checked in (("Select all", True), ("Clear", False)):
+                button = QPushButton(caption)
+                button.clicked.connect(lambda _=False, cat=category, on=checked: self._select(cat, on))
+                buttons.addWidget(button)
+            page_layout.addLayout(buttons)
+            catalog = [row for row in trigger_catalog() if row[0].startswith(category + ":")]
+            table = QTableWidget(len(catalog), 3)
+            table.setHorizontalHeaderLabels(["Event", "Duration", "Hold BES"])
+            table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+            table.verticalHeader().hide()
+            table.verticalHeader().setDefaultSectionSize(38)
+            table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            table.setAlternatingRowColors(True)
+            table.setMinimumHeight(190)
+            for row, (trigger, name, duration) in enumerate(catalog):
+                table.setItem(row, 0, QTableWidgetItem(name.title()))
+                table.setItem(row, 1, QTableWidgetItem(f"{duration} s" if duration else "No timer"))
+                checkbox = QCheckBox()
+                checkbox.setProperty("tableToggle", True)
+                checkbox.setFixedSize(22, 22)
+                checkbox.setAccessibleName(f"Hold BES for {name.title()}")
+                checkbox.setEnabled(bool(duration))
+                if duration:
+                    self._timed_events.add(trigger)
+                if not duration:
+                    checkbox.setToolTip("This biome has no timer in biomes.json.")
+                checkbox.toggled.connect(self.changed.emit)
+                self.checkboxes[trigger] = checkbox
+                container = QWidget()
+                container.setProperty("cellContainer", True)
+                cell = QHBoxLayout(container)
+                cell.setContentsMargins(0, 0, 0, 0)
+                cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                cell.addWidget(checkbox)
+                table.setCellWidget(row, 2, container)
+            page_layout.addWidget(table)
+            self.tables[category] = table
+            self.tabs.addTab(page, title)
+        self.enabled.toggled.connect(self.tabs.setEnabled)
+        self.enabled.toggled.connect(self.changed.emit)
+        self.tabs.setEnabled(False)
+
+    def _select(self, category, checked):
+        for trigger, checkbox in self.checkboxes.items():
+            if trigger.startswith(category + ":") and checkbox.isEnabled():
+                checkbox.setChecked(checked)
+
+    def set_config(self, config):
+        config = normalize_event_holds(config)
+        self.blockSignals(True)
+        try:
+            self._extra_events = {key: value for key, value in config["events"].items() if key not in self.checkboxes}
+            self.enabled.setChecked(config["enabled"])
+            for trigger, checkbox in self.checkboxes.items():
+                checkbox.setChecked(config["events"].get(trigger, False) and trigger in self._timed_events)
+        finally:
+            self.blockSignals(False)
+
+    def config(self):
+        return {"enabled": self.enabled.isChecked(),
+                "events": dict(self._extra_events, **{key: field.isChecked() for key, field in self.checkboxes.items()})}
 
 
 class _RobloxGlobalSettingsDialog(QDialog):
@@ -12718,29 +5458,431 @@ class _MerchantFixDialog(QDialog):
             QTimer.singleShot(0, self.configuration_resizer)
 
 
+ISSUE_LABELS = {
+    'tracked_without_log': 'Tracked without an attached log',
+    'requested_missing_from_engine': 'Requested but not tracked',
+    'live_missing_from_request': 'Running but not requested',
+    'live_missing_from_user_states': 'Running but absent from manager state',
+    'live_missing_from_snapshot': 'Running but absent from server snapshot',
+    'engine_not_requested': 'Tracked after removal from request',
+}
+
+
+def duration(milliseconds):
+    if milliseconds is None:
+        return '—'
+    return f'{milliseconds/1000:.2f} s' if milliseconds >= 1000 else f'{milliseconds:.3f} ms' if milliseconds < 1 else f'{milliseconds:.1f} ms'
+
+
+class MultiscopePanel(QWidget):
+    export_requested = Signal()
+
+    def __init__(self, servers_table, *, running=None, parent=None):
+        super().__init__(parent)
+        self._running = running or (lambda: False)
+        self._report = {}
+        self._received_at = None
+        self._dirty = True
+        self._logs = deque(maxlen=5000)
+        self._card_columns = None
+        self._split_initialized = False
+        self._user_split_adjusted = False
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.page_scroll = QScrollArea()
+        self.page_scroll.setAccessibleName('Multiscope page')
+        self.page_scroll.setWidgetResizable(True)
+        self.page_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.page_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.page_content = QWidget()
+        self.page_scroll.setWidget(self.page_content)
+        outer.addWidget(self.page_scroll)
+        layout = QVBoxLayout(self.page_content)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(8)
+        heading = QHBoxLayout()
+        title_layout = QVBoxLayout()
+        title_layout.setSpacing(3)
+        title = QLabel('Multiscope diagnostics')
+        title.setStyleSheet('font-size: 17px; font-weight: 600;')
+        title_layout.addWidget(title)
+        self.freshness = QLabel('Waiting for manager diagnostics')
+        self.freshness.setWordWrap(True)
+        self.freshness.setStyleSheet('color: #b4b4bd; font-size: 12px;')
+        title_layout.addWidget(self.freshness)
+        heading.addLayout(title_layout, 1)
+        heading.addStretch()
+        save = QPushButton('Save diagnostics + logs')
+        self._compact_button(save)
+        save.setToolTip('Export the latest diagnostic snapshot, timing samples and Multiscope log as JSON.')
+        save.clicked.connect(self.export_requested)
+        heading.addWidget(save)
+        layout.addLayout(heading)
+        self._card_layout = QGridLayout()
+        self._card_layout.setSpacing(8)
+        self._card_groups = []
+        self.cards = {}
+        for i, name in enumerate(('Reader', 'Accounts', 'Webhooks', 'Outcomes')):
+            group = QGroupBox(name)
+            card_layout = QVBoxLayout(group)
+            card_layout.setContentsMargins(10, 16, 10, 8)
+            label = QLabel('—')
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setWordWrap(True)
+            label.setStyleSheet('font-size: 12px;')
+            card_layout.addWidget(label)
+            self._card_groups.append(group)
+            self.cards[name] = label
+        self._arrange_cards()
+        layout.addLayout(self._card_layout)
+
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(8)
+        self.splitter.setToolTip('Drag the divider to resize diagnostics and logs.')
+        self.splitter.splitterMoved.connect(self._remember_split_adjustment)
+        self.details = QTabWidget()
+        self.details.setMinimumHeight(260)
+        self.details.tabBar().setStyleSheet('QTabBar::tab { padding: 7px 16px; }')
+        diagnostic_page = QWidget()
+        diagnostics = QVBoxLayout(diagnostic_page)
+        diagnostics.setContentsMargins(8, 6, 8, 6)
+        diagnostics.setSpacing(5)
+        self.notes = QLabel('Start the manager to collect live diagnostics.')
+        self.notes.setWordWrap(True)
+        diagnostics.addWidget(self.notes)
+        self.timings = QTableWidget(len(TIMING_LABELS), 6)
+        self.timings.setHorizontalHeaderLabels(['Timing', 'Last', 'p50', 'p95', 'Max', 'Samples'])
+        self._configure_table(self.timings)
+        self.timings.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 6):
+            self.timings.setColumnWidth(column, 82)
+        self.timings.setMinimumHeight(140)
+        self.timings.setStyleSheet('QTableWidget { alternate-background-color: #303034; font-size: 13px; } '
+                                  'QTableWidget::item { padding: 2px 8px; } '
+                                  'QHeaderView::section { padding: 6px 8px; }')
+        self.timings.setAlternatingRowColors(True)
+        self.timings.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.timings.horizontalHeader().setToolTip('p50: typical time · p95: 95% of samples are at or below this time · Max: slowest sample in the window')
+        for row, (key, label) in enumerate(TIMING_LABELS.items()):
+            self._cell(self.timings, row, 0, label)
+            for column in range(1, 6):
+                self._cell(self.timings, row, column, '—')
+                self.timings.item(row, column).setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.timings.item(row, 0).setToolTip(TIMING_DESCRIPTIONS.get(key, label))
+        diagnostics.addWidget(self.timings, 1)
+        explanation = QLabel('Latest 512 samples per stage · p50 median · p95 95th percentile · — no samples')
+        explanation.setToolTip('Log timestamp age includes buffering and clock differences, not disk-write latency. '
+                               'Acknowledgement timings cover successful sends; failed/expired alerts appear in Outcomes. '
+                               'HTTP acknowledgement is not message display. '
+                               'Reader batch waiting overlaps worker I/O and parsing; do not add the stages. '
+                               'Hover over a timing name for its sampling unit and scope.')
+        explanation.setStyleSheet('font-size: 11px; color: #b4b4bd;')
+        explanation.setWordWrap(True)
+        self.timing_explanation = explanation
+        diagnostics.addWidget(explanation)
+        self.details.addTab(servers_table, 'Servers')
+        self.details.addTab(diagnostic_page, 'Timings')
+        issue_page = QWidget()
+        issue_layout = QVBoxLayout(issue_page)
+        self.issue_caption = QLabel('Account tracking issues: waiting for diagnostics')
+        self.issue_caption.setWordWrap(True)
+        issue_layout.addWidget(self.issue_caption)
+        self.issues = QTableWidget(0, 3)
+        self.issues.setHorizontalHeaderLabels(['Issue', 'Username', 'User ID'])
+        self._configure_table(self.issues)
+        for column in range(3):
+            self.issues.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
+        self.issues.setMinimumHeight(80)
+        issue_layout.addWidget(self.issues, 1)
+        self.details.addTab(issue_page, 'Account issues')
+        self.splitter.addWidget(self.details)
+
+        log_group = QWidget()
+        log_layout = QVBoxLayout(log_group)
+        log_layout.setContentsMargins(0, 0, 0, 0)
+        log_layout.setSpacing(5)
+        options = QHBoxLayout()
+        log_title = QLabel('Multiscope log')
+        log_title.setStyleSheet('font-weight: 600;')
+        options.addWidget(log_title)
+        options.addStretch()
+        self.biome_logs = QCheckBox('Biome activity')
+        self.biome_logs.setToolTip('Include future biome activity messages. Delivery warnings always appear.')
+        self.biome_logs.setChecked(False)
+        options.addWidget(self.biome_logs)
+        self.autoscroll = QCheckBox('Auto-scroll')
+        self.autoscroll.setChecked(True)
+        options.addWidget(self.autoscroll)
+        for checkbox in (self.biome_logs, self.autoscroll):
+            checkbox.setStyleSheet('QCheckBox::indicator { width: 14px; height: 14px; }')
+        clear = QPushButton('Clear log')
+        self._compact_button(clear)
+        clear.setStyleSheet(clear.styleSheet() + 'QPushButton { background-color: #39393d; }')
+        clear.clicked.connect(self.clear_logs)
+        options.addWidget(clear)
+        log_layout.addLayout(options)
+        self.log_box = QTextEdit()
+        self.log_box.setReadOnly(True)
+        self.log_box.setFont(QFont('Consolas', 9))
+        self.log_box.document().setMaximumBlockCount(5000)
+        self.log_box.setMinimumHeight(240)
+        self.log_box.setPlaceholderText('Multiscope activity and webhook delivery warnings will appear here.')
+        log_layout.addWidget(self.log_box, 1)
+        self.splitter.addWidget(log_group)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 1)
+        layout.addWidget(self.splitter, 1)
+        self.page_content.installEventFilter(self)
+        self.page_scroll.viewport().installEventFilter(self)
+        self._scroll_views = {view.viewport(): view for view in
+                              (self.timings, servers_table, self.issues, self.log_box)}
+        for viewport in self._scroll_views:
+            viewport.installEventFilter(self)
+        self._timer = QTimer(self)
+        self._timer.setInterval(1000)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+
+    @staticmethod
+    def _compact_button(button):
+        button.setStyleSheet('QPushButton { min-height: 18px; min-width: 60px; padding: 5px 12px; }')
+
+    def _arrange_cards(self):
+        columns = 4 if self.page_scroll.viewport().width() >= 1000 else 2
+        if columns == self._card_columns:
+            return
+        self._card_columns = columns
+        for group in self._card_groups:
+            self._card_layout.removeWidget(group)
+        for column in range(4):
+            self._card_layout.setColumnStretch(column, 1 if column < columns else 0)
+        for i, group in enumerate(self._card_groups):
+            self._card_layout.addWidget(group, i//columns, i%columns)
+
+    def _initialize_split(self):
+        if self._split_initialized or not self.isVisible():
+            return
+        self._update_page_height()
+        self.page_content.layout().activate()
+        self._split_initialized = True
+
+    def _remember_split_adjustment(self, _position, _index):
+        self._user_split_adjusted = True
+
+    def _update_page_height(self):
+        if not self.isVisible():
+            return
+        self._arrange_cards()
+        self.page_content.layout().activate()
+        # Include the explanation beneath the table in the opening viewport,
+        # with some bottom clearance even when the summary cards wrap.
+        table_height = max(260, self.page_scroll.viewport().height()-self.splitter.y()-12)
+        self.splitter.setMinimumHeight(table_height+320+self.splitter.handleWidth())
+        if not self._user_split_adjusted:
+            self.splitter.setSizes([table_height, 320])
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched in (self.page_content, self.page_scroll.viewport()):
+            QTimer.singleShot(0, self._update_page_height)
+        elif event.type() == QEvent.Type.Wheel and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            view = self._scroll_views.get(watched)
+            delta = event.angleDelta().y() or event.pixelDelta().y()
+            if view is not None and delta:
+                inner = view.verticalScrollBar()
+                outer = self.page_scroll.verticalScrollBar()
+                at_edge = inner.value() <= inner.minimum() if delta > 0 else inner.value() >= inner.maximum()
+                page_can_move = outer.value() > outer.minimum() if delta > 0 else outer.value() < outer.maximum()
+                if at_edge and page_can_move:
+                    QApplication.sendEvent(self.page_scroll.viewport(), event)
+                    return True
+        return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _configure_table(table):
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setWordWrap(False)
+        table.verticalHeader().hide()
+        table.verticalHeader().setDefaultSectionSize(26)
+        table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+
+    @staticmethod
+    def _cell(table, row, column, text):
+        item = table.item(row, column)
+        if item is None:
+            table.setItem(row, column, QTableWidgetItem(str(text)))
+        elif item.text() != str(text):
+            item.setText(str(text))
+
+    def receive_report(self, report):
+        self._report = copy.deepcopy(report) if isinstance(report, dict) else {}
+        self._received_at = time.monotonic()
+        self._dirty = True
+        self.refresh()
+
+    def refresh(self):
+        if not self.isVisible():
+            return
+        age = None if self._received_at is None else time.monotonic()-self._received_at
+        try:
+            running = bool(self._running())
+        except RuntimeError:
+            running = False
+        if age is None:
+            self.freshness.setText('Waiting for manager diagnostics' if running else 'Manager stopped · no diagnostics yet')
+        else:
+            source_age = self._report.get('reader_process', {}).get('seconds_since_diagnostics')
+            state = 'Fresh snapshot' if running and age < 15 else 'No recent diagnostics' if running else 'Manager stopped · last snapshot'
+            if running and self._report.get('reader_process', {}).get('alive') is False:
+                state = 'Worker exited · last snapshot'
+            elif running and source_age is not None and source_age+age >= 15:
+                state = 'Reader diagnostics delayed'
+            self.freshness.setText(f'{state} · updated {age:.0f} s ago · snapshots every 5 s')
+        if self._dirty:
+            self.render_report()
+            self._dirty = False
+        self.flush_logs()
+
+    def render_report(self):
+        report = self._report
+        counts = report.get('counts', {})
+        process = report.get('reader_process', {})
+        index = report.get('reader_index', {})
+        reader = report.get('reader_counters', {})
+        delivery = report.get('delivery', {})
+        get = lambda data, key: str(data[key]) if key in data else '—'
+        health = report.get('reader_health', 'unknown').capitalize()
+        if process.get('alive') is False:
+            health = 'Worker exited'
+        watcher = 'File watcher' if index.get('watcher_active') else 'Metadata polling' if 'watcher_active' in index else 'Watcher unknown'
+        self.cards['Reader'].setText(f'{health} · {watcher}\n'
+                                     f"Read errors: {get(reader, 'read_failures')}\nBacklogged accounts: {get(reader, 'backlog_users')}")
+        if not report:
+            self.cards['Reader'].setText('No reader snapshot yet\nRead errors: —\nBacklogged accounts: —')
+        self.cards['Reader'].setStyleSheet('font-size: 12px;' + ('color: #ef4444;' if health in ('Worker exited', 'Unhealthy') else ''))
+        self.cards['Accounts'].setText(f"Requested {get(counts, 'requested_users')} · tracked {get(counts, 'engine_tracked_users')}\n"
+                                       f"Log attached {get(counts, 'attached_log_users')} · running {get(counts, 'live_process_users')}\n"
+                                       f"In server snapshot {get(counts, 'snapshot_users')}")
+        self.cards['Accounts'].setStyleSheet('font-size: 12px;' + ('color: #f59e0b;' if any(report.get('differences', {}).values()) else ''))
+        oldest = duration(delivery['oldest_pending_seconds']*1000) if 'oldest_pending_seconds' in delivery else '—'
+        self.cards['Webhooks'].setText(f"Pending {get(delivery, 'pending')} / {get(delivery, 'capacity')} · queued {get(delivery, 'queued')}\n"
+                                       f"oldest {oldest} · retries {get(delivery, 'retried')}\n"
+                                       f"Rate limits {get(delivery, 'rate_limited')} · last HTTP {get(delivery, 'last_http_status')}")
+        self.cards['Outcomes'].setText(f"Delivered {get(delivery, 'delivered')} · failed total {get(delivery, 'failed')}\n"
+                                       f"expired {get(delivery, 'expired')} · rejected {get(delivery, 'rejected')}\n"
+                                       f"Unconfirmed {get(delivery, 'unconfirmed')} · cancelled {get(delivery, 'cancelled')}")
+        self.cards['Outcomes'].setToolTip('Counters since the reader started. Expired and unconfirmed deliveries are included in failed total; queue rejections are separate.')
+        self.cards['Outcomes'].setStyleSheet('font-size: 12px;' + ('color: #f59e0b;' if any(delivery.get(k, 0) for k in ('failed', 'expired', 'rejected', 'unconfirmed')) else ''))
+        notes = []
+        for key, label in [('global_cooldown_seconds', 'Global webhook cooldown'),
+                           ('destination_cooldown_seconds', 'Longest destination cooldown')]:
+            if delivery.get(key, 0) > 0:
+                notes.append(f'{label}: {delivery[key]:.1f} s at snapshot')
+        stats = report.get('statistics', {})
+        if stats.get('last_error_type'):
+            notes.append(f"Statistics save pending: {stats['last_error_type']} ({stats.get('save_failures', 0)} failures)")
+        if delivery.get('oldest_pending_seconds', 0) >= 30:
+            notes.append('Delivery backlog: oldest alert is approaching the 120-second expiry limit')
+        self.notes.setText(' · '.join(notes) if notes else 'No active cooldown or statistics-save error in this snapshot.' if report else 'Start the manager to collect live diagnostics.')
+        self.notes.setStyleSheet('color: #f59e0b;' if notes else '')
+        for row, key in enumerate(TIMING_LABELS):
+            timing = report.get('timings', {}).get(key, {})
+            for column, field in enumerate(('last_ms', 'p50_ms', 'p95_ms', 'max_ms'), 1):
+                self._cell(self.timings, row, column, duration(timing.get(field)))
+            self._cell(self.timings, row, 5, timing.get('samples', '—'))
+        issues = [(label, account.get('username', '—'), account.get('user_id', '—'))
+                  for key, label in ISSUE_LABELS.items() for account in report.get('differences', {}).get(key, [])]
+        self.issue_caption.setText(f'Account tracking issues: {len(issues)}' if report else 'Account tracking issues: waiting for diagnostics')
+        if report and not issues:
+            self.issue_caption.setText('No account tracking issues in this snapshot.')
+        self.details.setTabText(2, f'Account issues ({len(issues)})' if report else 'Account issues')
+        self.details.tabBar().setTabTextColor(2, QColor('#f59e0b') if issues else QColor('#b4b4bd'))
+        self.issues.setVisible(bool(issues))
+        self.issues.setRowCount(len(issues))
+        for row, values in enumerate(issues):
+            for column, value in enumerate(values):
+                self._cell(self.issues, row, column, value)
+
+    def queue_log(self, line):
+        self._logs.append(str(line))
+
+    def flush_logs(self):
+        if not self.isVisible() or not self._logs:
+            return
+        scrollbar = self.log_box.verticalScrollBar()
+        previous = scrollbar.value()
+        batch = [self._logs.popleft() for _ in range(min(250, len(self._logs)))]
+        cursor = QTextCursor(self.log_box.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText('\n'.join(batch)+'\n')
+        scrollbar.setValue(scrollbar.maximum() if self.autoscroll.isChecked() else min(previous, scrollbar.maximum()))
+
+    def clear_logs(self):
+        self._logs.clear()
+        self.log_box.clear()
+
+    def log_text(self):
+        return '\n'.join(part for part in (self.log_box.toPlainText().rstrip(), '\n'.join(self._logs)) if part)
+
+    def export_data(self):
+        return dict(captured_at_unix=time.time(), diagnostics=copy.deepcopy(self._report),
+                    diagnostics_age_seconds=None if self._received_at is None else time.monotonic()-self._received_at,
+                    log=self.log_text())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+        QTimer.singleShot(0, self._initialize_split)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._update_page_height)
+
+
 class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
-    # Bridge between AntiAFK worker threads and the Qt UI
     antiafk_log_signal = Signal(str)
+
     antiafk_state_signal = Signal(bool)
+
     antiafk_touch_signal = Signal(int)
+
     antiafk_pre_action_signal = Signal(float)
+
     multi_instance_result_signal = Signal(bool, bool, str)
+
     multi_instance_fix_result_signal = Signal(bool, str)
+
     autoitem_log_signal = Signal(str)
+
     autoitem_mouse_block_signal = Signal(bool)
+
     autoitem_disable_user_signal = Signal(str)
+
     bes_log_signal = Signal(str)
+
     ocr_filter_alert_ui_signal = Signal(str)
+
     discord_control_log_signal = Signal(str)
+
     discord_control_state_signal = Signal(str, str)
+
     roblox_log_cleanup_result_signal = Signal(object)
+
     merchant_fix_result_signal = Signal(str, bool, str)
+
     merchant_fix_handoff_signal = Signal(int)
+
     asset_filter_handoff_signal = Signal(int)
+
     bes_probe_result_signal = Signal(object)
+
     multi_instance_process_probe_signal = Signal(object)
+
     merchant_fix_snapshot_signal = Signal(object)
+
     clock_sync_result_signal = Signal(str)
+
     development_log_signal = Signal(str)
 
     def __init__(self):
@@ -13180,7 +6322,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         QTimer.singleShot(0, self._maybe_sync_windows_clock_on_startup)
         self._restore_paused_manager_state_from_disk()
 
-
     def _maybe_sync_windows_clock_on_startup(self) -> None:
         if not should_sync_windows_clock_on_startup(self.config_manager.peek_settings()):
             return
@@ -13202,7 +6343,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         except RuntimeError as exc:
             _logger.warning("Windows clock sync could not start: %s", exc)
             self.add_log(f"[Clock] Windows clock sync could not start: {exc}")
-
 
     def _start_gui_heartbeat_watchdog(self) -> None:
         """Start an independent monitor for stalls in the Qt event loop."""
@@ -13235,7 +6375,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         self._gui_heartbeat_watchdog = None
         if watchdog is not None:
             watchdog.stop()
-
 
     def eventFilter(self, obj, event):
         """
@@ -13306,7 +6445,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         except Exception:
             pass
         return super().eventFilter(obj, event)
-
 
     def setup_ui(self):
         self.setWindowTitle("J.JARAM - Jirach1's Just Another Roblox Account Manager")
@@ -13418,6 +6556,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
     def launch_one_manager(self):
         """Open the ONE companion and its shared JARAM bridge."""
+        global _ONE_MACRO_LOAD_FAILED
         existing = getattr(self, "_one_window", None)
         if existing is not None:
             try:
@@ -13434,11 +6573,15 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             return
         try:
             OneManagerWindow = _import_one_macro_ui().OneManagerWindow
-        except Exception as exc:
-            QMessageBox.warning(self, "ONE", f"The ONE UI could not be opened: {exc}")
+            window = OneManagerWindow(jaram_window=self)
+            if window.controller is None:
+                raise RuntimeError("Companion backend unavailable")
+        except Exception:
+            _ONE_MACRO_LOAD_FAILED = True
+            button = getattr(self, "one_btn", None)
+            if button is not None:
+                button.hide()
             return
-
-        window = OneManagerWindow(jaram_window=self)
         self._one_window = window
         window.show()
         window.raise_()
@@ -17661,7 +10804,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         # through the queued Qt signal leaves a window where Auto-Actions can
         # still observe the old timestamp after the native action completed.
         try:
-            self._record_antiafk_touch(pid_i, time.time())
+            self._record_antiafk_touch(pid_i)
         except Exception:
             pass
 
@@ -18197,6 +11340,13 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         if pid_i <= 0:
             return False
 
+        if ts is None:
+            snapshot = getattr(getattr(self, "antiafk", None), "get_touch_snapshot", None)
+            if callable(snapshot):
+                try:
+                    ts = snapshot().get(pid_i)
+                except Exception:
+                    pass
         try:
             now_ts = time.time() if ts is None else float(ts)
         except Exception:
@@ -18227,9 +11377,9 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         runtime = (self.user_data or {}).get(str(uid), {}) or {}
         server = str(runtime.get("server", "") or "")
         if self._is_disconnected_server_label(server):
-            with self._antiafk_touch_lock:
-                getattr(self, "_antiafk_pending_touch_by_pid", {}).pop(pid_i, None)
-                getattr(self, "_antiafk_last_touch_by_pid", {}).pop(pid_i, None)
+            # A transferred snapshot can still label a successfully touched PID
+            # disconnected. Retain the PID evidence until status catches up;
+            # disconnected users remain excluded from the per-user clock.
             return False
 
         with self._antiafk_touch_lock:
@@ -18769,329 +11919,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         # Delegate completely to AntiAFK's own test helper.
         self.antiafk.test_action_with_delay()
 
-    # ------------------------
-    # Auto Item tab + engine
-    # ------------------------
-
-    def setup_auto_item_tab(self):
-        auto_widget = QWidget()
-        layout = QVBoxLayout(auto_widget)
-
-        info_group = QGroupBox("Auto Item")
-        info_layout = QVBoxLayout(info_group)
-        desc = QLabel(
-            "Automatically uses configured items for selected users.\n"
-            "Coordinates are stored relative to each Roblox window (client area)."
-        )
-        desc.setWordWrap(True)
-        desc.setStyleSheet(f"color:{ModernStyle.TEXT_SECONDARY};")
-        info_layout.addWidget(desc)
-        layout.addWidget(info_group)
-
-        settings_group = QGroupBox("Settings")
-        settings_layout = QGridLayout(settings_group)
-
-        self.auto_item_enable_chk = QCheckBox("Enable Auto-Item (while manager is running)")
-        settings_layout.addWidget(self.auto_item_enable_chk, 0, 0, 1, 2)
-
-        settings_layout.addWidget(QLabel("Tick interval (seconds):"), 1, 0)
-        self.auto_item_tick_spin = QDoubleSpinBox()
-        self.auto_item_tick_spin.setRange(0.2, 60.0)
-        self.auto_item_tick_spin.setDecimals(2)
-        self.auto_item_tick_spin.setSingleStep(0.1)
-        self.auto_item_tick_spin.setValue(1.0)
-        settings_layout.addWidget(self.auto_item_tick_spin, 1, 1)
-
-        settings_layout.addWidget(QLabel("Click/paste delay (seconds):"), 2, 0)
-        self.auto_item_delay_spin = QDoubleSpinBox()
-        self.auto_item_delay_spin.setRange(0.01, 2.0)
-        self.auto_item_delay_spin.setDecimals(2)
-        self.auto_item_delay_spin.setSingleStep(0.05)
-        self.auto_item_delay_spin.setValue(0.2)
-        settings_layout.addWidget(self.auto_item_delay_spin, 2, 1)
-
-        self.auto_item_disable_mouse_chk = QCheckBox("Disable user mouse movement during Auto-Item")
-        settings_layout.addWidget(self.auto_item_disable_mouse_chk, 3, 0, 1, 2)
-        try:
-            self._update_auto_item_disable_mouse_tooltip()
-        except Exception:
-            pass
-
-        settings_layout.addWidget(QLabel("Toggle hotkey:"), 4, 0)
-        self.auto_item_hotkey_edit = QKeySequenceEdit()
-        self.auto_item_hotkey_edit.setToolTip("Global hotkey to toggle Auto-Item enable/disable (default: Ctrl+Alt+Space).")
-        try:
-            self.auto_item_hotkey_edit.setKeySequence(QKeySequence("Ctrl+Alt+Space"))
-        except Exception:
-            pass
-        settings_layout.addWidget(self.auto_item_hotkey_edit, 4, 1)
-
-        self.auto_item_test_btn = QPushButton("Test Auto-Item (first selected user)")
-        self.auto_item_test_btn.setToolTip("Runs the configured automation once on the first selected user window.")
-        self.auto_item_test_btn.clicked.connect(self._auto_item_test_once)
-        settings_layout.addWidget(self.auto_item_test_btn, 5, 0, 1, 2)
-
-        layout.addWidget(settings_group)
-
-        coords_group = QGroupBox("Coordinates")
-        coords_layout = QGridLayout(coords_group)
-
-        self._auto_item_coord_edits = {}
-        self._auto_item_coords = {}
-
-        def _add_coord_row(row: int, key: str, label: str):
-            coords_layout.addWidget(QLabel(label + ":"), row, 0)
-            le = QLineEdit()
-            le.setReadOnly(True)
-            le.setPlaceholderText("not set")
-            coords_layout.addWidget(le, row, 1)
-            btn = QPushButton("Capture")
-            btn.clicked.connect(lambda _, k=key: self._auto_item_capture_coord(k))
-            coords_layout.addWidget(btn, row, 2)
-            self._auto_item_coord_edits[key] = le
-
-        _add_coord_row(0, "inv_button", "Inventory button")
-        _add_coord_row(1, "items_tab", "Items tab")
-        _add_coord_row(2, "search_box", "Search box")
-        _add_coord_row(3, "query_pos", "Query/result click")
-        _add_coord_row(4, "amount_box", "Amount box")
-        _add_coord_row(5, "use_button", "Use button")
-        _add_coord_row(6, "close_button", "Close button")
-
-        # Conditional click
-        self.auto_item_cond_enable_chk = QCheckBox("Enable conditional click (pixel color match)")
-        coords_layout.addWidget(self.auto_item_cond_enable_chk, 7, 0, 1, 3)
-
-        coords_layout.addWidget(QLabel("Conditional point:"), 8, 0)
-        self.auto_item_cond_point_le = QLineEdit()
-        self.auto_item_cond_point_le.setReadOnly(True)
-        self.auto_item_cond_point_le.setPlaceholderText("not set")
-        coords_layout.addWidget(self.auto_item_cond_point_le, 8, 1)
-        self.auto_item_cond_capture_btn = QPushButton("Capture + Sample Color")
-        self.auto_item_cond_capture_btn.clicked.connect(lambda: self._auto_item_capture_coord("conditional_point", sample_color=True))
-        coords_layout.addWidget(self.auto_item_cond_capture_btn, 8, 2)
-
-        coords_layout.addWidget(QLabel("Expected color (#RRGGBB):"), 9, 0)
-        self.auto_item_cond_color_le = QLineEdit("#FFFFFF")
-        coords_layout.addWidget(self.auto_item_cond_color_le, 9, 1)
-        coords_layout.addWidget(QLabel("Tolerance:"), 9, 2)
-        self.auto_item_cond_tol_spin = QSpinBox()
-        self.auto_item_cond_tol_spin.setRange(0, 255)
-        self.auto_item_cond_tol_spin.setValue(10)
-        coords_layout.addWidget(self.auto_item_cond_tol_spin, 9, 3)
-
-        hint = QLabel("Capture takes a screenshot of a Roblox window; click the screenshot to set the coordinate.")
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color:{ModernStyle.TEXT_SECONDARY};")
-        coords_layout.addWidget(hint, 10, 0, 1, 4)
-
-        layout.addWidget(coords_group)
-
-        items_group = QGroupBox("Items (order matters)")
-        items_layout = QVBoxLayout(items_group)
-
-        self.auto_item_table = QTableWidget()
-        self.auto_item_table.setColumnCount(7)
-        self.auto_item_table.setHorizontalHeaderLabels(["Enabled", "Item", "Amount", "Cooldown (s)", "Biomes", "Users", "Alert"])
-        self.auto_item_table.setShowGrid(False)
-        self.auto_item_table.setAlternatingRowColors(False)
-        header = self.auto_item_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        vh = self.auto_item_table.verticalHeader()
-        vh.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        vh.setDefaultSectionSize(62)
-        self.auto_item_table.setColumnWidth(0, 80)
-        self.auto_item_table.setColumnWidth(2, 95)
-        self.auto_item_table.setColumnWidth(3, 120)
-        self.auto_item_table.setColumnWidth(4, 120)
-        self.auto_item_table.setColumnWidth(5, 140)
-        self.auto_item_table.setColumnWidth(6, 140)
-        # Keep optional controls behind the access gate.
-        try:
-            self.auto_item_table.setColumnHidden(6, not _bm_relaxed())
-        except Exception:
-            pass
-        # Compact + consistent controls inside the table (avoid clipped borders inside cells).
-        self.auto_item_table.setStyleSheet(
-            f"""
-            QTableWidget {{
-                background-color: {ModernStyle.SURFACE};
-                gridline-color: transparent;
-            }}
-
-            QTableWidget::item {{
-                border: none;
-                padding: 0px;
-            }}
-
-            QTableWidget QLineEdit {{
-                background-color: {ModernStyle.SURFACE};
-                border: 2px solid {ModernStyle.BORDER};
-                border-radius: 6px;
-                padding: 6px 10px;
-                min-height: 36px;
-                color: {ModernStyle.TEXT_PRIMARY};
-            }}
-
-            QTableWidget QSpinBox {{
-                background-color: {ModernStyle.SURFACE};
-                border: 2px solid {ModernStyle.BORDER};
-                border-radius: 6px;
-                padding: 6px 30px 6px 10px; /* reserve space for arrows */
-                min-height: 36px;
-                color: {ModernStyle.TEXT_PRIMARY};
-            }}
-
-            QTableWidget QSpinBox::up-button, QTableWidget QSpinBox::down-button {{
-                subcontrol-origin: border;
-                width: 22px;
-                border-left: 1px solid {ModernStyle.BORDER};
-                background-color: {ModernStyle.SURFACE_VARIANT};
-            }}
-            QTableWidget QSpinBox::up-button {{
-                subcontrol-position: top right;
-                border-top-right-radius: 6px;
-            }}
-            QTableWidget QSpinBox::down-button {{
-                subcontrol-position: bottom right;
-                border-bottom-right-radius: 6px;
-            }}
-            QTableWidget QSpinBox::up-button:hover, QTableWidget QSpinBox::down-button:hover {{
-                background-color: {ModernStyle.BORDER};
-            }}
-
-            QTableWidget QPushButton {{
-                background-color: {ModernStyle.PRIMARY};
-                color: {ModernStyle.TEXT_PRIMARY};
-                border: 1px solid {ModernStyle.PRIMARY_VARIANT};
-                border-bottom: 3px solid {ModernStyle.PRIMARY_VARIANT};
-                padding: 6px 12px;
-                border-radius: 6px;
-                min-height: 36px;
-                min-width: 0px;
-                font-weight: 600;
-                text-align: left;
-            }}
-
-            QTableWidget QPushButton:hover {{
-                background-color: {ModernStyle.PRIMARY_VARIANT};
-            }}
-
-            QTableWidget QPushButton:pressed {{
-                background-color: {ModernStyle.PRIMARY_VARIANT};
-                border-bottom: 1px solid {ModernStyle.PRIMARY_VARIANT};
-                padding-top: 7px;
-                padding-bottom: 5px;
-            }}
-
-            QTableWidget QCheckBox {{
-                padding: 0px;
-                margin: 0px;
-                background: transparent;
-            }}
-            """
-        )
-        items_layout.addWidget(self.auto_item_table)
-
-        items_btn_row = QHBoxLayout()
-        add_item_btn = QPushButton("Add Item")
-        add_item_btn.clicked.connect(self._auto_item_add_item)
-        remove_item_btn = QPushButton("Remove Selected")
-        remove_item_btn.clicked.connect(self._auto_item_remove_selected_items)
-        up_btn = QPushButton("Move Up")
-        up_btn.clicked.connect(lambda: self._auto_item_move_selected(-1))
-        down_btn = QPushButton("Move Down")
-        down_btn.clicked.connect(lambda: self._auto_item_move_selected(1))
-        items_btn_row.addWidget(add_item_btn)
-        items_btn_row.addWidget(remove_item_btn)
-        items_btn_row.addWidget(up_btn)
-        items_btn_row.addWidget(down_btn)
-        items_btn_row.addStretch()
-        items_layout.addLayout(items_btn_row)
-
-        layout.addWidget(items_group)
-
-        users_group = QGroupBox("Users")
-        users_layout = QVBoxLayout(users_group)
-
-        users_btn_row = QHBoxLayout()
-        sel_all_btn = QPushButton("Select All")
-        sel_all_btn.clicked.connect(lambda: self._auto_item_set_all_users(True))
-        sel_none_btn = QPushButton("Select None")
-        sel_none_btn.clicked.connect(lambda: self._auto_item_set_all_users(False))
-        users_btn_row.addWidget(sel_all_btn)
-        users_btn_row.addWidget(sel_none_btn)
-        users_btn_row.addStretch()
-        users_layout.addLayout(users_btn_row)
-
-        self.auto_item_users_container = QWidget()
-        self.auto_item_users_vbox = QVBoxLayout(self.auto_item_users_container)
-        self.auto_item_users_vbox.setContentsMargins(0, 0, 0, 0)
-        self.auto_item_users_vbox.setSpacing(4)
-        self.auto_item_user_checks = {}
-
-        users_scroll = QScrollArea()
-        users_scroll.setWidgetResizable(True)
-        users_scroll.setWidget(self.auto_item_users_container)
-        users_scroll.setMinimumHeight(180)
-        users_layout.addWidget(users_scroll)
-
-        layout.addWidget(users_group)
-
-        log_group = QGroupBox("Auto-Item Log")
-        log_layout = QVBoxLayout(log_group)
-        self.autoitem_status_box = QTextEdit()
-        self.autoitem_status_box.setReadOnly(True)
-        self.autoitem_status_box.setFont(QFont("Consolas", 10))
-        try:
-            self.autoitem_status_box.document().setMaximumBlockCount(5000)
-        except Exception:
-            pass
-        log_layout.addWidget(self.autoitem_status_box)
-        layout.addWidget(log_group)
-
-        footer = QHBoxLayout()
-        footer.addStretch()
-        reset_btn = QPushButton("Restore Auto-Item Defaults")
-        reset_btn.clicked.connect(self._reset_auto_item_to_defaults)
-        footer.addWidget(reset_btn)
-        layout.addLayout(footer)
-
-        layout.addStretch()
-
-        # Debounced persistence (avoid writing settings.json every keystroke)
-        self._auto_item_save_timer = QTimer(self)
-        self._auto_item_save_timer.setSingleShot(True)
-        self._auto_item_save_timer.timeout.connect(self._save_auto_item_settings)
-
-        # Wire change events
-        self.auto_item_enable_chk.toggled.connect(self._on_auto_item_enabled_toggled)
-        self.auto_item_tick_spin.valueChanged.connect(self._on_auto_item_ui_changed)
-        self.auto_item_delay_spin.valueChanged.connect(self._on_auto_item_ui_changed)
-        self.auto_item_disable_mouse_chk.toggled.connect(self._on_auto_item_mouse_toggle_changed)
-        self.auto_item_hotkey_edit.keySequenceChanged.connect(self._on_auto_item_hotkey_changed)
-        self.auto_item_cond_enable_chk.toggled.connect(self._on_auto_item_ui_changed)
-        self.auto_item_cond_color_le.textChanged.connect(self._on_auto_item_ui_changed)
-        self.auto_item_cond_tol_spin.valueChanged.connect(self._on_auto_item_ui_changed)
-
-        # Load persisted config + populate user list and table
-        self._auto_item_refresh_users()
-        self._load_auto_item_settings()
-
-        # Ensure engine exists (but it will idle until enabled + fully configured)
-        self._ensure_auto_item_engine()
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(auto_widget)
-        self.tab_widget.addTab(scroll, "Auto Item")
-
     def _on_autoitem_status(self, message: str):
         timestamp = datetime.now().strftime("%H:%M:%S")
         line = f"[{timestamp}] {message}"
@@ -19433,6 +12260,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             pause_antiafk=self._auto_item_pause_antiafk,
             resume_antiafk=self._auto_item_resume_antiafk,
             antiafk_overdue_within_provider=self._auto_item_is_antiafk_overdue_within,
+            antiafk_guard_reason_provider=getattr(self, "_auto_item_antiafk_guard_reason", None),
             pre_action_hook=self._auto_item_pre_action_hook,
             post_action_hook=self._auto_item_post_action_hook,
             ocr_text_provider=_ocr_text_provider,
@@ -19452,7 +12280,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             except Exception:
                 pass
         one_bridge = getattr(self, "_one_bridge", None)
-        if one_bridge is not None and bool(getattr(one_bridge, "running", False)):
+        if one_bridge is not None and bool(getattr(one_bridge, "_reservation_active", False)):
             try:
                 focused_uid = str(getattr(one_bridge, "selected_uid", "") or "").strip()
                 if focused_uid and hasattr(self.auto_item_engine, "set_excluded_user_ids"):
@@ -19460,16 +12288,65 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             except Exception:
                 pass
 
-    def _auto_item_is_antiafk_overdue_within(self, within_s: float) -> bool:
+    def _antiafk_touch_snapshot(self) -> Dict[int, float]:
+        with self._antiafk_touch_lock:
+            touches = dict(getattr(self, "_antiafk_last_touch_by_pid", {}) or {})
+        snapshot = getattr(getattr(self, "antiafk", None), "get_touch_snapshot", None)
+        if callable(snapshot):
+            try:
+                for pid, ts in snapshot().items():
+                    pid_i, ts_f = int(pid), float(ts)
+                    if pid_i > 0 and math.isfinite(ts_f) and ts_f > 0:
+                        touches[pid_i] = max(float(touches.get(pid_i, 0.0) or 0.0), ts_f)
+            except Exception:
+                pass
+        return touches
+
+    def _antiafk_last_touch_at(
+        self, uid: str, runtime: dict, now_ts: float, *, pid_touches: Optional[dict] = None,
+    ) -> Optional[float]:
+        """Common clock for the Users age and Auto Actions safety gate."""
+        with self._antiafk_touch_lock:
+            candidates = [self._antiafk_last_touch_by_uid.get(str(uid))]
+        candidates.append(runtime.get("antiafk_last_action_at"))
+        if pid_touches is None:
+            pid_touches = self._antiafk_touch_snapshot()
+        pids = runtime.get("pids") or []
+        if not isinstance(pids, (list, tuple, set)):
+            pids = [pids]
+        for pid in pids:
+            try:
+                candidates.append(pid_touches.get(int(pid)))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        latest = 0.0
+        for candidate in candidates:
+            try:
+                ts = float(candidate)
+                if math.isfinite(ts) and ts > 0:
+                    latest = max(latest, min(ts, now_ts))
+            except (TypeError, ValueError, OverflowError):
+                continue
+        return latest if latest > 0 else None
+
+    def _antiafk_age_text(
+        self, uid: str, runtime: dict, now_ts: float, *, pid_touches: Optional[dict] = None,
+    ) -> str:
+        if self._is_disconnected_server_label(str(runtime.get("server") or "")):
+            return "N/A"
+        last_ts = self._antiafk_last_touch_at(uid, runtime, now_ts, pid_touches=pid_touches)
+        return "Unknown" if last_ts is None else self._format_antiafk_age(int(now_ts - last_ts))
+
+    def _auto_item_antiafk_blocker(self, within_s: float) -> Optional[dict]:
         """
-        True when at least one connected user is overdue (or will be overdue soon) for an Anti-AFK touch.
+        Identify the connected account whose Anti-AFK clock blocks playback.
 
         within_s=0  => already overdue (configured threshold since last touch)
         within_s=45 => within 45s of becoming overdue
         """
         antiafk = getattr(self, "antiafk", None)
         if not antiafk:
-            return False
+            return None
 
         # The proxy's running flag can briefly be false while Anti-AFK starts after a
         # manager resume. The enabled state is authoritative for this safety gate.
@@ -19478,9 +12355,9 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 self._is_manager_running()
                 and bool(getattr(self, "antiafk_enable_chk", None) and self.antiafk_enable_chk.isChecked())
             ):
-                return False
+                return None
         except Exception:
-            return False
+            return None
 
         try:
             window = max(0.0, float(within_s or 0.0))
@@ -19494,6 +12371,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
         try:
             now_ts = time.time()
+            pid_touches = self._antiafk_touch_snapshot()
             for uid, runtime in (self.user_data or {}).items():
                 runtime = runtime or {}
                 server = str(runtime.get("server", "") or "")
@@ -19513,24 +12391,29 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 if not has_pid:
                     continue
 
-                with self._antiafk_touch_lock:
-                    last_ts = self._antiafk_last_touch_by_uid.get(str(uid))
-                if last_ts is None:
-                    # A live account with no timestamp is unsafe to pause for. This can
-                    # occur briefly while restored manager state is being synchronized.
-                    return True
-                try:
-                    last_ts_f = float(last_ts)
-                except Exception:
-                    return True
-                if last_ts_f <= 0.0:
-                    return True
-                if max(0.0, now_ts - last_ts_f) >= float(cutoff_age):
-                    return True
+                last_ts = self._antiafk_last_touch_at(str(uid), runtime, now_ts, pid_touches=pid_touches)
+                age_s = None if last_ts is None else max(0.0, now_ts - last_ts)
+                if age_s is None or age_s >= cutoff_age:
+                    return {"uid": str(uid), "age_s": age_s, "threshold_s": overdue_age_s, "within_s": window}
         except Exception:
             pass
 
-        return False
+        return None
+
+    def _auto_item_is_antiafk_overdue_within(self, within_s: float) -> bool:
+        return self._auto_item_antiafk_blocker(within_s) is not None
+
+    def _auto_item_antiafk_guard_reason(self, within_s: float) -> str:
+        blocker = self._auto_item_antiafk_blocker(within_s)
+        if blocker is None:
+            return ""
+        uid = blocker["uid"]
+        age_s = blocker["age_s"]
+        threshold_s = blocker["threshold_s"]
+        if age_s is None:
+            return f"Anti-AFK age is unknown for account {uid}; waiting for a successful touch"
+        status = "is overdue" if age_s >= threshold_s else f"is due within {within_s:.0f}s"
+        return f"Anti-AFK {status} for account {uid} (age {age_s:.0f}s, threshold {threshold_s:.0f}s)"
 
     def _auto_item_is_antiafk_overdue(self) -> bool:
         return self._auto_item_is_antiafk_overdue_within(0.0)
@@ -19571,18 +12454,9 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         # If any connected user is overdue, or close enough that an Auto-Actions run could push it
         # overdue, don't pause for this cycle.
         pause_guard_s = max(0.0, float(_AUTO_ACTION_ANTIAFK_PAUSE_GUARD_S))
-        already_overdue = self._auto_item_is_antiafk_overdue()
-        near_overdue = False if already_overdue else self._auto_item_is_antiafk_overdue_within(pause_guard_s)
-        if already_overdue or near_overdue:
+        reason = self._auto_item_antiafk_guard_reason(pause_guard_s)
+        if reason:
             try:
-                threshold = self._format_antiafk_overdue_minutes_label()
-                if already_overdue:
-                    reason = f"Anti-AFK overdue (threshold {threshold} on at least one connected user)"
-                else:
-                    reason = (
-                        f"Anti-AFK due within {pause_guard_s:.0f}s "
-                        f"(threshold {threshold} on at least one connected user)"
-                    )
                 self.autoitem_log_signal.emit(
                     f"[Auto-Actions] {reason}; skipping this Auto-Actions cycle."
                 )
@@ -19791,10 +12665,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                     pass
         except Exception:
             pass
-
-    # ------------------------
-    # Auto Item global hotkey
-    # ------------------------
 
     def _ensure_win_hotkey_filter(self) -> None:
         if os.name != "nt":
@@ -20148,25 +13018,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         self._auto_item_update_users_hint()
         self._on_auto_item_ui_changed()
 
-    def _auto_item_add_item(self):
-        items = self._current_auto_item_items()
-        items.append(
-            {
-                "id": f"row_{uuid.uuid4().hex}",
-                "enabled": True,
-                "name": "",
-                "amount": 1,
-                "cooldown": 0,
-                "biomes": [],
-                "alert_enabled": False,
-                "alert_webhook": "",
-                "alert_message": "",
-                "alert_lead_s": 15.0,
-            }
-        )
-        self._load_auto_item_items_table(items)
-        self._on_auto_item_ui_changed()
-
     def _auto_item_remove_selected_items(self):
         rows = sorted({idx.row() for idx in self.auto_item_table.selectedIndexes()}, reverse=True)
         if not rows:
@@ -20193,68 +13044,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         except Exception:
             pass
         self._on_auto_item_ui_changed()
-
-    def _auto_item_test_once(self):
-        self._ensure_auto_item_engine()
-        if not getattr(self, "auto_item_engine", None):
-            QMessageBox.warning(self, "Auto-Item", "Auto-Item engine is not available.")
-            return
-
-        if not self._is_manager_running():
-            QMessageBox.information(self, "Auto-Item Test", "Start the manager first so a user window can be resolved.")
-            return
-
-        uid = None
-        mode_combo = getattr(self, "auto_item_user_filter_mode_combo", None)
-        main_filter_mode = _normalize_user_filter_mode(
-            mode_combo.currentData() if isinstance(mode_combo, QComboBox) else "whitelist"
-        )
-        for k, cb in (getattr(self, "auto_item_user_checks", {}) or {}).items():
-            try:
-                is_target = not cb.isChecked() if main_filter_mode == "blacklist" else cb.isChecked()
-                if is_target:
-                    uid = str(k)
-                    break
-            except Exception:
-                continue
-
-        if not uid:
-            QMessageBox.information(self, "Auto-Item Test", "No users are targeted by the main Users filter.")
-            return
-
-        uname = uid
-        try:
-            users = self.config_manager.load_users() or {}
-            info = users.get(uid, {}) or {}
-            uname = info.get("username") or uid
-        except Exception:
-            uname = uid
-
-        confirm = QMessageBox.question(
-            self,
-            "Auto-Item Test",
-            f"Run Auto-Item once on:\n{uname} ({uid})\n\nThis will interact with Roblox and may use items.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
-            return
-
-        # Ensure the engine uses the latest UI config (without waiting for debounce).
-        try:
-            self.auto_item_engine.update_config(self._get_auto_item_settings_from_ui())
-        except Exception:
-            pass
-
-        try:
-            ok = bool(self.auto_item_engine.test_once(uid))
-        except Exception as e:
-            self.autoitem_log_signal.emit(f"[Auto-Item] Test: error: {e}")
-            ok = False
-
-        if ok:
-            QMessageBox.information(self, "Auto-Item Test", "Test run complete. Check the Auto-Item log for details.")
-        else:
-            QMessageBox.warning(self, "Auto-Item Test", "Test run did not complete. Check the Auto-Item log for details.")
 
     def _update_biomes_btn_text(self, btn: QPushButton):
         biomes = btn.property("biomes") or []
@@ -20724,205 +13513,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             self._update_alert_btn_text(btn)
             self._on_auto_item_ui_changed()
 
-    def _load_auto_item_items_table(self, items: List[dict]):
-        self.auto_item_table.setRowCount(0)
-
-        def _wrap_cell(w: QWidget, *, center: bool = False, margins: Tuple[int, int, int, int] = (0, 6, 0, 6)) -> QWidget:
-            holder = QWidget()
-            holder.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            holder.setStyleSheet("background: transparent;")
-            lay = QHBoxLayout(holder)
-            lay.setContentsMargins(*margins)
-            lay.setSpacing(0)
-            if center:
-                lay.addStretch(1)
-                lay.addWidget(w, 0, Qt.AlignmentFlag.AlignCenter)
-                lay.addStretch(1)
-            else:
-                lay.addWidget(w, 1, Qt.AlignmentFlag.AlignVCenter)
-            try:
-                w.raise_()
-            except Exception:
-                pass
-            try:
-                holder.raise_()
-            except Exception:
-                pass
-            return holder
-
-        for it in (items or []):
-            row = self.auto_item_table.rowCount()
-            self.auto_item_table.insertRow(row)
-            try:
-                self.auto_item_table.setRowHeight(row, 62)
-            except Exception:
-                pass
-
-            en = QCheckBox()
-            en.setChecked(bool(it.get("enabled", True)))
-            en.setStyleSheet("background: transparent;")
-            en.toggled.connect(self._on_auto_item_ui_changed)
-            self.auto_item_table.setCellWidget(row, 0, _wrap_cell(en, center=True))
-
-            name = QLineEdit(str(it.get("name", "") or ""))
-            name.setPlaceholderText("Item name")
-            name.textChanged.connect(self._on_auto_item_ui_changed)
-            name.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            self.auto_item_table.setCellWidget(row, 1, _wrap_cell(name, center=False, margins=(6, 6, 6, 6)))
-
-            amt = _AutoItemSpinBox()
-            amt.setRange(1, 999)
-            amt.setValue(max(1, int(it.get("amount", 1) or 1)))
-            amt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            try:
-                amt.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
-            except Exception:
-                pass
-            amt.setMinimumWidth(80)
-            amt.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-            amt.valueChanged.connect(self._on_auto_item_ui_changed)
-            self.auto_item_table.setCellWidget(row, 2, _wrap_cell(amt, center=True, margins=(0, 6, 0, 6)))
-
-            cd = _AutoItemSpinBox()
-            cd.setRange(0, 86400)
-            cd.setValue(max(0, int(it.get("cooldown", 0) or 0)))
-            cd.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            try:
-                cd.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.UpDownArrows)
-            except Exception:
-                pass
-            cd.setMinimumWidth(95)
-            cd.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-            cd.valueChanged.connect(self._on_auto_item_ui_changed)
-            self.auto_item_table.setCellWidget(row, 3, _wrap_cell(cd, center=True, margins=(0, 6, 0, 6)))
-
-            bbtn = QPushButton()
-            bbtn.setProperty("biomes", it.get("biomes", []) or [])
-            self._update_biomes_btn_text(bbtn)
-            try:
-                bbtn.setCursor(Qt.CursorShape.PointingHandCursor)
-            except Exception:
-                pass
-            bbtn.clicked.connect(lambda _, b=bbtn: self._edit_item_biomes(b))
-            bbtn.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-            self.auto_item_table.setCellWidget(row, 4, _wrap_cell(bbtn, center=False, margins=(6, 6, 6, 6)))
-
-            ubtn = QPushButton()
-            raw_users = it.get("users", None)
-            users_explicit = bool(it.get("users_explicit", False))
-            users_prop = None
-            if raw_users is None:
-                users_prop = None
-            elif isinstance(raw_users, (list, tuple, set)):
-                users_list = [str(u).strip() for u in raw_users if str(u).strip()]
-                if not users_list:
-                    users_prop = [] if users_explicit else None
-                else:
-                    users_prop = users_list
-            ubtn.setProperty("users", users_prop)
-            self._update_users_btn_text(ubtn)
-            try:
-                ubtn.setCursor(Qt.CursorShape.PointingHandCursor)
-            except Exception:
-                pass
-            ubtn.clicked.connect(lambda _, b=ubtn: self._edit_item_users(b))
-            ubtn.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-            self.auto_item_table.setCellWidget(row, 5, _wrap_cell(ubtn, center=False, margins=(6, 6, 6, 6)))
-
-            abtn = QPushButton()
-            abtn.setProperty("alert_enabled", bool(it.get("alert_enabled", False)))
-            abtn.setProperty(
-                "alert_webhook",
-                str(it.get("alert_webhook") or it.get("alert_webhook_url") or "").strip(),
-            )
-            abtn.setProperty("alert_message", str(it.get("alert_message") or ""))
-            try:
-                abtn.setProperty("alert_lead_s", float(it.get("alert_lead_s", 15.0) or 15.0))
-            except Exception:
-                abtn.setProperty("alert_lead_s", 15.0)
-            self._update_alert_btn_text(abtn)
-            try:
-                abtn.setCursor(Qt.CursorShape.PointingHandCursor)
-            except Exception:
-                pass
-            abtn.clicked.connect(lambda _, b=abtn: self._edit_item_alert(b))
-            abtn.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-            self.auto_item_table.setCellWidget(row, 6, _wrap_cell(abtn, center=False, margins=(6, 6, 6, 6)))
-
-    def _current_auto_item_items(self) -> List[dict]:
-        items: List[dict] = []
-        rows = self.auto_item_table.rowCount()
-
-        def _unwrap(col_widget: QWidget, typ):
-            if col_widget is None:
-                return None
-            if isinstance(col_widget, typ):
-                return col_widget
-            try:
-                return col_widget.findChild(typ)
-            except Exception:
-                return None
-
-        for r in range(rows):
-            try:
-                en = _unwrap(self.auto_item_table.cellWidget(r, 0), QCheckBox)
-                name = _unwrap(self.auto_item_table.cellWidget(r, 1), QLineEdit)
-                amt = _unwrap(self.auto_item_table.cellWidget(r, 2), QSpinBox)
-                cd = _unwrap(self.auto_item_table.cellWidget(r, 3), QSpinBox)
-                bbtn = _unwrap(self.auto_item_table.cellWidget(r, 4), QPushButton)
-                ubtn = _unwrap(self.auto_item_table.cellWidget(r, 5), QPushButton)
-                abtn = _unwrap(self.auto_item_table.cellWidget(r, 6), QPushButton)
-
-                item = {
-                    "enabled": bool(en.isChecked()) if isinstance(en, QCheckBox) else True,
-                    "name": name.text().strip() if isinstance(name, QLineEdit) else "",
-                    "amount": int(amt.value()) if isinstance(amt, QSpinBox) else 1,
-                    "cooldown": int(cd.value()) if isinstance(cd, QSpinBox) else 0,
-                    "biomes": (bbtn.property("biomes") or []) if isinstance(bbtn, QPushButton) else [],
-                }
-                if isinstance(ubtn, QPushButton):
-                    raw_users = ubtn.property("users")
-                    users_seq = None
-                    if raw_users is None:
-                        users_seq = None
-                    elif isinstance(raw_users, (list, tuple, set)):
-                        users_seq = raw_users
-                    else:
-                        try:
-                            if isinstance(raw_users, (str, dict)):
-                                users_seq = None
-                            else:
-                                users_seq = list(raw_users)  # type: ignore[arg-type]
-                        except Exception:
-                            users_seq = None
-
-                    if users_seq is not None:
-                        users_list = [str(u).strip() for u in (users_seq or []) if str(u).strip()]
-                        item["users"] = users_list
-                        item["users_explicit"] = True
-
-                if isinstance(abtn, QPushButton):
-                    try:
-                        item["alert_enabled"] = bool(abtn.property("alert_enabled"))
-                    except Exception:
-                        item["alert_enabled"] = False
-                    try:
-                        item["alert_webhook"] = str(abtn.property("alert_webhook") or "").strip()
-                    except Exception:
-                        item["alert_webhook"] = ""
-                    try:
-                        item["alert_message"] = str(abtn.property("alert_message") or "")
-                    except Exception:
-                        item["alert_message"] = ""
-                    try:
-                        item["alert_lead_s"] = float(abtn.property("alert_lead_s") or 15.0)
-                    except Exception:
-                        item["alert_lead_s"] = 15.0
-                items.append(item)
-            except Exception:
-                continue
-        return items
-
     def _auto_item_capture_coord(self, key: str, sample_color: bool = False):
         """
         Capture a coordinate by screenshotting a Roblox window and letting the user click the point.
@@ -21347,43 +13937,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
         self._on_auto_item_ui_changed()
 
-    def _get_auto_item_settings_from_ui(self) -> dict:
-        # Selected users
-        users = [str(uid).strip() for uid, cb in (self.auto_item_user_checks or {}).items() if cb.isChecked() and str(uid).strip()]
-
-        coords = {}
-        for k in ("inv_button", "items_tab", "search_box", "query_pos", "amount_box", "use_button", "close_button"):
-            if k in (self._auto_item_coords or {}):
-                coords[k] = dict(self._auto_item_coords[k])
-
-        # Conditional click lives under coords.conditional
-        cond_pt = (self._auto_item_coords or {}).get("conditional_point")
-        coords["conditional"] = {
-            "enabled": bool(self.auto_item_cond_enable_chk.isChecked()),
-            "point": dict(cond_pt) if isinstance(cond_pt, dict) else {"x": 0.0, "y": 0.0},
-            "color": self.auto_item_cond_color_le.text().strip() or "#FFFFFF",
-            "tolerance": int(self.auto_item_cond_tol_spin.value()),
-        }
-
-        return {
-            "enabled": bool(self.auto_item_enable_chk.isChecked()),
-            "tick_interval": float(self.auto_item_tick_spin.value()),
-            "click_delay": float(self.auto_item_delay_spin.value()),
-            "disable_mouse_move": bool(getattr(self, "auto_item_disable_mouse_chk", None) and self.auto_item_disable_mouse_chk.isChecked()),
-            "menu_debug": bool(getattr(self, "auto_item_menu_debug_chk", None) and self.auto_item_menu_debug_chk.isChecked()),
-            "toggle_hotkey": (self.auto_item_hotkey_edit.keySequence().toString().strip() if getattr(self, "auto_item_hotkey_edit", None) else ""),
-            "users": users,
-            "coords": coords,
-            "items": self._current_auto_item_items(),
-        }
-
-    def _get_auto_item_cfg_from_disk(self) -> dict:
-        try:
-            settings = self.config_manager.load_settings() or {}
-            return settings.get("auto_item", {}) or {}
-        except Exception:
-            return {}
-
     def _apply_auto_item_users_to_ui(self, users: List[str]):
         selected = {str(u) for u in (users or []) if str(u).strip()}
         for uid, cb in (self.auto_item_user_checks or {}).items():
@@ -21391,71 +13944,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 cb.setChecked(uid in selected)
             except Exception:
                 pass
-
-    def _load_auto_item_settings(self):
-        cfg = self._get_auto_item_cfg_from_disk()
-        defaults = self.config_manager.default_settings.get("auto_item", {}) or {}
-        cfg = {**defaults, **(cfg or {})}
-        hk = str(cfg.get("toggle_hotkey", "Ctrl+Alt+Space") or "Ctrl+Alt+Space").strip()
-
-        self._loading_autoitem_settings = True
-        try:
-            self.auto_item_enable_chk.setChecked(bool(cfg.get("enabled", False)))
-            self.auto_item_tick_spin.setValue(float(cfg.get("tick_interval", 1.0) or 1.0))
-            self.auto_item_delay_spin.setValue(float(cfg.get("click_delay", 0.2) or 0.2))
-            try:
-                self.auto_item_disable_mouse_chk.setChecked(bool(cfg.get("disable_mouse_move", False)))
-            except Exception:
-                self.auto_item_disable_mouse_chk.setChecked(False)
-            self._update_auto_item_disable_mouse_tooltip()
-            try:
-                self.auto_item_hotkey_edit.setKeySequence(QKeySequence(hk))
-            except Exception:
-                pass
-
-            # Coords
-            self._auto_item_coords = {}
-            coords = cfg.get("coords", {}) or {}
-            for k in ("inv_button", "items_tab", "search_box", "query_pos", "amount_box", "use_button", "close_button"):
-                if isinstance(coords.get(k), dict):
-                    self._auto_item_coords[k] = {"x": float(coords[k].get("x", 0.0)), "y": float(coords[k].get("y", 0.0))}
-                    le = self._auto_item_coord_edits.get(k)
-                    if le:
-                        le.setText(f"{self._auto_item_coords[k]['x']:.4f}, {self._auto_item_coords[k]['y']:.4f}")
-                else:
-                    le = self._auto_item_coord_edits.get(k)
-                    if le:
-                        le.clear()
-
-            cond = coords.get("conditional", {}) or {}
-            self.auto_item_cond_enable_chk.setChecked(bool(cond.get("enabled", False)))
-            self.auto_item_cond_color_le.setText(str(cond.get("color", "#FFFFFF") or "#FFFFFF"))
-            self.auto_item_cond_tol_spin.setValue(int(cond.get("tolerance", 10) or 10))
-            pt = cond.get("point") or {}
-            if isinstance(pt, dict):
-                self._auto_item_coords["conditional_point"] = {"x": float(pt.get("x", 0.0)), "y": float(pt.get("y", 0.0))}
-                self.auto_item_cond_point_le.setText(f"{self._auto_item_coords['conditional_point']['x']:.4f}, {self._auto_item_coords['conditional_point']['y']:.4f}")
-            else:
-                self.auto_item_cond_point_le.clear()
-
-            # Items + users
-            self._load_auto_item_items_table(cfg.get("items", []) or [])
-            self._apply_auto_item_users_to_ui(cfg.get("users", []) or [])
-        finally:
-            self._loading_autoitem_settings = False
-
-        # Register hotkey (quiet on load)
-        try:
-            self._apply_auto_item_hotkey(hk, quiet=True)
-        except Exception:
-            pass
-
-        # Push config into engine after load
-        try:
-            if self.auto_item_engine is not None:
-                self.auto_item_engine.update_config(self._get_auto_item_settings_from_ui())
-        except Exception:
-            pass
 
     def _save_auto_item_settings(self):
         if self._loading_autoitem_settings:
@@ -21499,45 +13987,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             self._auto_item_save_timer.start(300)
         except Exception:
             self._save_auto_item_settings()
-
-    def _reset_auto_item_to_defaults(self):
-        defaults = self.config_manager.default_settings.get("auto_item", {}) or {}
-        hk = str(defaults.get("toggle_hotkey", "Ctrl+Alt+Space") or "Ctrl+Alt+Space").strip()
-        self._loading_autoitem_settings = True
-        try:
-            self.auto_item_enable_chk.setChecked(bool(defaults.get("enabled", False)))
-            self.auto_item_tick_spin.setValue(float(defaults.get("tick_interval", 1.0) or 1.0))
-            self.auto_item_delay_spin.setValue(float(defaults.get("click_delay", 0.2) or 0.2))
-            try:
-                self.auto_item_disable_mouse_chk.setChecked(bool(defaults.get("disable_mouse_move", False)))
-            except Exception:
-                self.auto_item_disable_mouse_chk.setChecked(False)
-            self._update_auto_item_disable_mouse_tooltip()
-            try:
-                self.auto_item_hotkey_edit.setKeySequence(QKeySequence(hk))
-            except Exception:
-                pass
-            self.auto_item_cond_enable_chk.setChecked(False)
-            self.auto_item_cond_color_le.setText("#FFFFFF")
-            self.auto_item_cond_tol_spin.setValue(10)
-            self.auto_item_cond_point_le.clear()
-            self._auto_item_coords = {}
-            for le in (self._auto_item_coord_edits or {}).values():
-                try:
-                    le.clear()
-                except Exception:
-                    pass
-            self._load_auto_item_items_table([])
-            self._auto_item_set_all_users(False)
-        finally:
-            self._loading_autoitem_settings = False
-
-        try:
-            self._apply_auto_item_hotkey(hk, quiet=True)
-        except Exception:
-            pass
-
-        self._on_auto_item_ui_changed()
 
     def _default_auto_item_behavior(self) -> dict:
         return {
@@ -22112,10 +14561,18 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             or ""
         ).strip()
 
+        try:
+            click_delay = float(raw.get("click_delay"))
+            if not 0.0 <= click_delay <= 60.0:
+                click_delay = None
+        except (TypeError, ValueError, OverflowError):
+            click_delay = None
+
         return {
             "name": str(raw.get("name") or fallback_name or action_type.replace("_", " ").title()).strip()
             or action_type.replace("_", " ").title(),
             "type": action_type,
+            "click_delay": click_delay,
             "point": point,
             "end_point": end_point,
             "text": str(raw.get("text") or ""),
@@ -22694,6 +15151,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             if kind_key == "paste" and bool(action.get("paste_per_user", False)):
                 override_count = len(self._normalize_auto_item_paste_user_values(action.get("paste_user_values") or {}))
                 suffix += f" - per-user paste ({override_count} override{'' if override_count == 1 else 's'})"
+            if action.get("click_delay") is not None:
+                suffix += f" - delay after step: {float(action['click_delay']):.2f}s"
             lines.append(f"{idx}. {name} [{kind}]{suffix}")
         if len(actions) > 8:
             lines.append(f"... +{len(actions) - 8} more")
@@ -22925,7 +15384,9 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         btn.setText(self._auto_item_behavior_summary_text(behavior))
         btn.setToolTip(self._auto_item_behavior_tooltip(behavior))
 
-    def _capture_auto_item_point(self, *, sample_color: bool = False) -> Optional[dict]:
+    def _capture_auto_item_point(self, *, sample_color: bool = False, parent=None) -> Optional[dict]:
+        capture_owner = (parent if parent is not None else self).window()
+        capture_window = QApplication.activeModalWidget() or QApplication.activeWindow() or capture_owner
         try:
             import ctypes
             import psutil
@@ -22934,7 +15395,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             import win32gui as _wgui
             import win32process as _wproc
         except Exception as e:
-            QMessageBox.warning(self, "Capture Failed", f"Missing dependencies for capture:\n{e}")
+            QMessageBox.warning(capture_window, "Capture Failed", f"Missing dependencies for capture:\n{e}")
             return None
 
         def _is_roblox_hwnd(hwnd: int) -> bool:
@@ -22988,9 +15449,24 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             except Exception:
                 return False
 
+        def _restore_capture_windows() -> None:
+            # Restore the visible manager before its editor. The capture owner
+            # can differ from self when a companion uses a hidden backend.
+            windows = [capture_owner]
+            if capture_window is not capture_owner:
+                windows.append(capture_window)
+            for window in windows:
+                try:
+                    if window.isVisible():
+                        window.raise_()
+                        window.activateWindow()
+                        _bring_foreground(int(window.winId()))
+                except RuntimeError:
+                    pass  # The originating window may have been closed.
+
         hwnd = _pick_hwnd()
         if not hwnd:
-            QMessageBox.warning(self, "Capture Failed", "No Roblox window was found.")
+            QMessageBox.warning(capture_window, "Capture Failed", "No Roblox window was found.")
             return None
 
         try:
@@ -23047,16 +15523,17 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 offset_x = crop_left
                 offset_y = crop_top
 
+            _restore_capture_windows()
             if _is_blackish(show_img):
                 QMessageBox.warning(
-                    self,
+                    capture_window,
                     "Capture Failed",
                     "Roblox screenshot capture returned a black image.\n\nTry windowed/borderless mode and capture again.",
                 )
                 return None
 
             pm = pil_to_pixmap(show_img)
-            dlg = PointPickDialog(pm, "Capture Point", parent=self)
+            dlg = PointPickDialog(pm, "Capture Point", parent=capture_window)
             if dlg.exec() != QDialog.DialogCode.Accepted:
                 return None
 
@@ -23068,7 +15545,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             rx = (float(px) - float(offset_x)) / float(client_crop_w)
             ry = (float(py) - float(offset_y)) / float(client_crop_h)
             if rx < 0.0 or rx > 1.0 or ry < 0.0 or ry > 1.0:
-                QMessageBox.warning(self, "Invalid Selection", "Please click inside the Roblox client area.")
+                QMessageBox.warning(capture_window, "Invalid Selection", "Please click inside the Roblox client area.")
                 return None
 
             color = None
@@ -23085,10 +15562,18 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 "color": color,
             }
         except Exception as e:
-            QMessageBox.warning(self, "Capture Failed", str(e))
+            _restore_capture_windows()
+            QMessageBox.warning(capture_window, "Capture Failed", str(e))
             return None
+        finally:
+            _restore_capture_windows()
 
-    def _edit_auto_item_action_step_dialog(self, action_type: str, current: Optional[dict] = None) -> Optional[dict]:
+    def _edit_auto_item_action_step_dialog(
+        self, action_type: str, current: Optional[dict] = None, *,
+        capture_point=None, capture_roi=None, point_only: bool = False, title: Optional[str] = None,
+    ) -> Optional[dict]:
+        point_picker = capture_point or self._capture_auto_item_point
+        roi_picker = capture_roi or self._pick_ocr_filter_roi
         is_new_step = not isinstance(current, dict)
         action = self._normalize_auto_item_action(current or {"type": action_type}, fallback_name=action_type.title())
         if action is None:
@@ -23125,6 +15610,9 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 "condition": self._default_auto_item_condition(enabled=(action_type == "if")),
             }
         action_type = str(action.get("type") or action_type or "").strip().lower()
+        if point_only:
+            action_type = "click"
+            action["type"] = "click"
         if action_type in ("end_if", "endif", "end_loop", "end_block"):
             action_type = "end"
         if is_new_step and action_type == "key":
@@ -23149,8 +15637,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             "loop": "Loop",
         }
         display_name = display_names.get(action_type, action_type.replace("_", " ").title())
-        dlg.setWindowTitle(f"Edit {display_name} Action")
-        dlg.resize(700, 660)
+        dlg.setWindowTitle(title or f"Edit {display_name} Action")
+        dlg.resize(700, 400 if point_only else 660)
         self._auto_item_apply_dialog_style(dlg)
         layout = QVBoxLayout(dlg)
         layout.setSpacing(12)
@@ -23172,7 +15660,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             "break": "A break step stops the current action string immediately when reached.",
             "loop": "A loop step repeats the following block until the matching end block.",
         }
-        intro = QLabel(str(intro_map.get(action_type, "Configure the action step.")))
+        intro = QLabel("Capture the client-relative point for this calibration. Inventory item names and amounts are configured in Modules."
+                       if point_only else str(intro_map.get(action_type, "Configure the action step.")))
         intro.setProperty("role", "hint")
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -23187,6 +15676,31 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             pass
         basics_form.addRow("Action name:", name_le)
         layout.addWidget(basics_group)
+
+        delay_supported = not point_only and action_type not in ("if", "else", "end", "loop", "break")
+        if delay_supported:
+            delay_row = QWidget()
+            delay_layout = QHBoxLayout(delay_row)
+            delay_layout.setContentsMargins(0, 0, 0, 0)
+            use_main_delay_chk = QCheckBox("Use main delay")
+            use_main_delay_chk.setObjectName("auto_action_use_main_delay")
+            use_main_delay_chk.setChecked(action.get("click_delay") is None)
+            use_main_delay_chk.setToolTip("Use the main Auto Actions click/paste delay when this step runs.")
+            step_delay_spin = QDoubleSpinBox()
+            step_delay_spin.setObjectName("auto_action_step_delay")
+            step_delay_spin.setRange(0.0, 60.0)
+            step_delay_spin.setDecimals(2)
+            step_delay_spin.setSingleStep(0.05)
+            step_delay_spin.setSuffix(" s")
+            main_delay_spin = getattr(self, "auto_item_delay_spin", None)
+            main_delay = float(main_delay_spin.value()) if main_delay_spin is not None else 0.2
+            step_delay_spin.setValue(main_delay if action.get("click_delay") is None else action["click_delay"])
+            step_delay_spin.setToolTip("Pause after this step before the next step. Set 0 for no extra pause.")
+            step_delay_spin.setEnabled(not use_main_delay_chk.isChecked())
+            use_main_delay_chk.toggled.connect(lambda use_main: step_delay_spin.setEnabled(not use_main))
+            delay_layout.addWidget(use_main_delay_chk)
+            delay_layout.addWidget(step_delay_spin)
+            basics_form.addRow("Delay after step:", delay_row)
 
         if action_type == "action_row":
             target_group = QGroupBox("Target Action Row")
@@ -23313,7 +15827,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             capture_btn.setStyleSheet(self._get_primary_button_style())
 
             def _capture() -> None:
-                result = self._capture_auto_item_point(sample_color=False)
+                result = point_picker(sample_color=False)
                 if not result:
                     return
                 point_val = result.get("point")
@@ -23354,7 +15868,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             end_point_le.setText(_point_text(end_point))
 
             def _capture_drag_point(key: str, line_edit: QLineEdit) -> None:
-                result = self._capture_auto_item_point(sample_color=False)
+                result = point_picker(sample_color=False)
                 if not result:
                     return
                 point_val = result.get("point")
@@ -23385,7 +15899,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
             layout.addWidget(drag_target_group)
 
-        if action_type == "click":
+        if action_type == "click" and not point_only:
             click_group = QGroupBox("Click Options")
             click_form = QFormLayout(click_group)
             click_button_combo = QComboBox()
@@ -23627,7 +16141,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
             def _capture_webhook_screenshot_area() -> None:
                 nonlocal webhook_screenshot_roi
-                roi_cfg = self._pick_ocr_filter_roi(
+                roi_cfg = roi_picker(
                     "Select Webhook Screenshot Area",
                     hint="Drag to draw the area to attach. Release to save.",
                 )
@@ -23700,7 +16214,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             paste_layout.addWidget(per_user_paste_chk)
             layout.addWidget(paste_group)
 
-        condition_supported = action_type not in ("else", "end")
+        condition_supported = not point_only and action_type not in ("else", "end")
         condition_widgets: Dict[str, Any] = {}
         if condition_supported:
             condition = self._normalize_auto_item_condition(
@@ -23901,7 +16415,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             color_layout.addLayout(color_check_btn_row)
 
             def _capture_condition_color_check() -> None:
-                result = self._capture_auto_item_point(sample_color=True)
+                result = point_picker(sample_color=True)
                 if not result or not isinstance(result.get("point"), dict):
                     return
                 target_row = -1
@@ -23942,7 +16456,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             ocr_area_btn.setStyleSheet(self._get_secondary_button_style())
 
             def _capture_ocr_area() -> None:
-                roi_cfg = self._pick_ocr_filter_roi("Select OCR Conditional Area")
+                roi_cfg = roi_picker("Select OCR Conditional Area")
                 if not roi_cfg:
                     return
                 condition["roi"] = copy.deepcopy(roi_cfg)
@@ -24078,7 +16592,12 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 color_filter_table.setCurrentCell(max(0, color_filter_table.rowCount() - 1), 0)
 
             def _pick_filter_color() -> None:
-                rgb = self._pick_ocr_filter_color()
+                if capture_point is None:
+                    rgb = self._pick_ocr_filter_color()
+                else:
+                    picked = point_picker(sample_color=True)
+                    color = str((picked or {}).get("color") or "").lstrip("#")
+                    rgb = tuple(int(color[i:i + 2], 16) for i in (0, 2, 4)) if len(color) == 6 else None
                 if not rgb:
                     return
                 r, g, b = rgb
@@ -24185,6 +16704,9 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         out = {
             "name": name_le.text().strip() or display_name,
             "type": action_type,
+            "click_delay": (
+                float(step_delay_spin.value()) if delay_supported and not use_main_delay_chk.isChecked() else None
+            ),
             "point": action_point,
             "end_point": action_end_point,
             "text": "",
@@ -24233,7 +16755,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 "filter_ids": [],
                 "color_filters": condition_widgets["color_filter_reader"](),
             }
-        if action_type == "click":
+        if action_type == "click" and not point_only:
             out["click_button"] = str(click_button_combo.currentData() or "left")
             out["click_count"] = 2 if bool(double_click_chk.isChecked()) else 1
         if action_type == "drag":
@@ -24392,6 +16914,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             kind = str(action.get("type") or "")
             cond_summary = self._auto_item_condition_summary(action.get("condition"))
             cond_suffix = f" | {cond_summary}" if cond_summary else ""
+            if action.get("click_delay") is not None:
+                cond_suffix += f" | Delay after step: {float(action['click_delay']):.2f}s"
             key_values = [
                 str(key or "").strip()
                 for key in (action.get("keys") or [])
@@ -26023,12 +18547,15 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         self.auto_item_tick_spin.setValue(1.0)
         settings_layout.addWidget(self.auto_item_tick_spin, 1, 1)
 
-        settings_layout.addWidget(QLabel("Click/paste delay (seconds):"), 2, 0)
+        settings_layout.addWidget(QLabel("Default click/paste delay (seconds):"), 2, 0)
         self.auto_item_delay_spin = QDoubleSpinBox()
         self.auto_item_delay_spin.setRange(0.01, 2.0)
         self.auto_item_delay_spin.setDecimals(2)
         self.auto_item_delay_spin.setSingleStep(0.05)
         self.auto_item_delay_spin.setValue(0.2)
+        self.auto_item_delay_spin.setToolTip(
+            "Default pause between action steps. Edit a step and turn off Use main delay to override it."
+        )
         settings_layout.addWidget(self.auto_item_delay_spin, 2, 1)
 
         settings_layout.addWidget(QLabel("Auto-Actions overdue threshold (minutes):"), 3, 0)
@@ -27073,10 +19600,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
         self._on_auto_item_ui_changed()
 
-    # ------------------------
-    # BES tab + controller
-    # ------------------------
-
     def setup_bes_tab(self):
         bes_widget = QWidget()
         layout = QVBoxLayout(bes_widget)
@@ -27200,7 +19723,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
         layout.addWidget(auto_group)
 
-        from bes_event_holds_ui import BESEventHoldsWidget
         self.bes_event_holds_widget = BESEventHoldsWidget()
         self.bes_event_holds_widget.changed.connect(self._on_bes_ui_changed)
         layout.addWidget(self.bes_event_holds_widget)
@@ -28322,7 +20844,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
     def _ocr_filter_presets_catalog(self) -> Dict[str, List[dict]]:
         return copy.deepcopy(
             {
-                "Halloween": [get_event_ocr_preset("sinister_s")],
+                "Halloween": [get_event_ocr_preset(event_id) for event_id in EVENTS],
                 "Egg Hunt": [
                     {
                         "name": "Sky Festival",
@@ -28803,7 +21325,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             "enabled": bool(base.get("enabled", default_spec.get("enabled", True))),
             "solo_ocr": solo_ocr,
             "target_text": str(base.get("target_text", default_spec.get("target_text", name)) or "").strip(),
-            "cooldown_seconds": float(base.get("cooldown_seconds", default_spec.get("cooldown_seconds", 600)) or 0.0),
+            "cooldown_seconds": (event_filter_cooldown(base) if behavior == "event" else
+                                 float(base.get("cooldown_seconds", default_spec.get("cooldown_seconds", 600)) or 0.0)),
             "use_shared_area": bool(use_shared_area),
             "shared_area_id": shared_area_id,
             "roi": {
@@ -30436,6 +22959,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         self.ocr_worker.log_signal.connect(self._handle_ocr_log)
         self.ocr_worker.status_signal.connect(self._handle_ocr_status)
         self.ocr_worker.merchant_signal.connect(self._handle_ocr_merchant)
+        self.ocr_worker.event_signal.connect(self._handle_ocr_event)
         self.ocr_worker.verification_cap_signal.connect(self._handle_ocr_verification_cap)
         self.ocr_worker.filter_alert_signal.connect(
             self._handle_ocr_filter_alert,
@@ -30898,6 +23422,15 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 self._flush_ocr_log_queue()
         except Exception:
             pass
+
+    def _handle_ocr_event(self, uid: str, event_id: str, event_ts: float) -> None:
+        try:
+            worker = self.worker_thread
+            engine = getattr(worker, "ms", None) if worker else None
+            if engine is not None:
+                engine.record_ocr_event(uid, event_id, event_ts)
+        except Exception as exc:
+            self.add_log(f"[OCR->BES] Failed to record event: {type(exc).__name__}")
 
     def _handle_ocr_merchant(self, uid: str, merchant: str) -> None:
         uid_s = str(uid or "").strip()
@@ -32593,9 +25126,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         self.settings_tab_index = self.tab_widget.addTab(settings_widget, "Settings")
         self.load_settings_tab()
 
-    def append_log(self, s: str):
-        self.add_log(s)
-
     def setup_RAMEXPORT_tab(self):
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -32644,7 +25174,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         scroll.setWidgetResizable(True)
         scroll.setWidget(tab)
         return scroll
-        
+
     @staticmethod
     def _make_dev_card(name: str,
                     movie_bytes: bytes,
@@ -32709,7 +25239,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         layout.addWidget(lbl)
 
         return card
-    
 
     def _build_credits_widget(self) -> QWidget:
         credits_widget = QWidget()
@@ -32919,7 +25448,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         layout.addWidget(buttons)
 
         dlg.exec()
-        
+
     def execute_ram_import(self):
         base_url = f"http://127.0.0.1:{self.ram_port_input.text().strip() or '7963'}"
         params   = {
@@ -32997,7 +25526,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 msg = msg + "\n\n" + err
             QMessageBox.critical(self, "Save Error", msg)
 
-
     def open_url(self, url):
         import webbrowser
         try:
@@ -33045,7 +25573,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         except ImportError:
             return {"ok": False, "message": "Development service is unavailable."}
 
-    # ---------------- Discord Control ----------------
     def _ensure_discord_control_service(self) -> None:
         if self.discord_control_service is not None:
             return
@@ -35247,7 +27774,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         self._paused_at = None
         self._manager_paused = False
 
-
     def _shutdown_worker_multiscope(self, worker) -> None:
         try:
             ms = getattr(worker, "ms", None)
@@ -35797,6 +28323,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
     def _sync_antiafk_touch_state_from_user_data(self) -> None:
         now_ts = float(time.time())
+        completed_touches = self._antiafk_touch_snapshot()
 
         new_pid_to_uid: Dict[int, str] = {}
         pids_by_uid: Dict[str, List[int]] = {}
@@ -35852,6 +28379,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             if touches_by_pid is None:
                 touches_by_pid = dict(pending_touches)
                 self._antiafk_last_touch_by_pid = touches_by_pid
+            for pid_i, touch_ts in completed_touches.items():
+                touches_by_pid[pid_i] = max(float(touches_by_pid.get(pid_i, 0.0) or 0.0), touch_ts)
             for pid_i, touch_ts in list(touches_by_pid.items()):
                 try:
                     touch_ts_f = min(float(touch_ts), now_ts)
@@ -35868,8 +28397,12 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                         touches_by_pid.pop(pid_i, None)
                     continue
                 pending_touches.pop(pid_i, None)
-                if uid_s in disconnected_uids or touch_ts_f <= 0.0:
+                if touch_ts_f <= 0.0:
                     touches_by_pid.pop(pid_i, None)
+                    continue
+                if uid_s in disconnected_uids:
+                    if (now_ts - touch_ts_f) > 3600.0:
+                        touches_by_pid.pop(pid_i, None)
                     continue
                 previous_action_ts = float(
                     self._antiafk_last_action_by_uid.get(uid_s, 0.0) or 0.0
@@ -35891,16 +28424,25 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             for uid_s, pid_list in pids_by_uid.items():
                 if uid_s in disconnected_uids:
                     continue
+                runtime = (self.user_data or {}).get(uid_s, {}) or {}
+                try:
+                    worker_ts = min(float(runtime.get("antiafk_last_action_at", 0.0) or 0.0), now_ts)
+                except Exception:
+                    worker_ts = 0.0
                 if uid_s not in self._antiafk_last_touch_by_uid:
-                    runtime = (self.user_data or {}).get(uid_s, {}) or {}
-                    try:
-                        worker_ts = min(float(runtime.get("antiafk_last_action_at", 0.0) or 0.0), now_ts)
-                    except Exception:
-                        worker_ts = 0.0
                     initial_ts = worker_ts if worker_ts > 0.0 else now_ts
                     self._antiafk_last_touch_by_uid[uid_s] = initial_ts
                     self._antiafk_last_action_by_uid[uid_s] = initial_ts
                     pids_to_touch.extend(pid_list)
+                elif worker_ts > 0.0:
+                    # Existing entries can come from an overdue pause snapshot.
+                    # Keep following successful actions after the transfer.
+                    self._antiafk_last_touch_by_uid[uid_s] = max(
+                        float(self._antiafk_last_touch_by_uid[uid_s] or 0.0), worker_ts,
+                    )
+                    self._antiafk_last_action_by_uid[uid_s] = max(
+                        float(self._antiafk_last_action_by_uid.get(uid_s, 0.0) or 0.0), worker_ts,
+                    )
 
             old_disconnected = set(self._antiafk_disconnected_pids)
             self._antiafk_disconnected_pids = set(disconnected_pids)
@@ -36264,6 +28806,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                     self._users_table_row_by_uid = {uid: i for i, uid in enumerate(ordered_uids)}
 
             now_ts = float(time.time())
+            pid_touches = getattr(self, "_antiafk_touch_snapshot", lambda: {})() if rebuild else {}
             for row, (user_id, runtime) in enumerate(ordered):
                 uid = str(user_id)
                 runtime = runtime or {}
@@ -36354,13 +28897,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 if rebuild:
                     age_text = "N/A"
                     try:
-                        if not self._is_disconnected_server_label(server):
-                            with self._antiafk_touch_lock:
-                                last_ts = self._antiafk_last_touch_by_uid.get(uid)
-                            if last_ts is None:
-                                age_text = "0s"
-                            else:
-                                age_text = self._format_antiafk_age(int(now_ts - float(last_ts)))
+                        age_text = self._antiafk_age_text(uid, runtime, now_ts, pid_touches=pid_touches)
                     except Exception:
                         age_text = "N/A"
                     self._set_users_table_item(row, 11, age_text)
@@ -36407,6 +28944,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             return
 
         now_ts = time.time()
+        pid_touches = self._antiafk_touch_snapshot()
         try:
             first_row = table.rowAt(0)
             viewport_height = table.viewport().height()
@@ -36425,16 +28963,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                         continue
 
                     runtime = (self.user_data or {}).get(uid, {}) or {}
-                    server = str(runtime.get("server", "") or "")
-                    if self._is_disconnected_server_label(server):
-                        text = "N/A"
-                    else:
-                        with self._antiafk_touch_lock:
-                            last_ts = self._antiafk_last_touch_by_uid.get(uid)
-                        if last_ts is None:
-                            text = "0s"
-                        else:
-                            text = self._format_antiafk_age(int(now_ts - float(last_ts)))
+                    text = self._antiafk_age_text(uid, runtime, now_ts, pid_touches=pid_touches)
 
                     item = table.item(row, 11)
                     if item is None:
@@ -36745,7 +29274,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
     def add_log(self, message, *, multiscope=False):
         message = str(message or "")
-        from multiscope_diagnostics import is_multiscope_log, is_multiscope_attachment_log
+        from multiscope import is_multiscope_log, is_multiscope_attachment_log
         multiscope = (multiscope or is_multiscope_log(message)) and not is_multiscope_attachment_log(message)
         if message.startswith("[MultiScope] BIOME "):
             chk = getattr(self, "multiscope_biome_chk", None)
@@ -38281,7 +30810,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
             QMessageBox.critical(self, "Error", "Failed to save settings.")
             return False
 
-
     def reset_settings(self):
         """Load the hard-coded defaults from ConfigManager into the UI."""
         defaults = self.config_manager.default_settings          # ← one source of truth
@@ -38696,7 +31224,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
     def restart_all_sessions(self):
         self._restart_all_sessions_core(confirm=True, source="UI")
-            
+
     def kill_all_processes(self):
         reply = QMessageBox.question(self, "Confirm Kill All",
                                    "Are you sure you want to kill ALL Roblox processes?",
@@ -38743,7 +31271,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
         else:
             QMessageBox.warning(self, "Restart Failed", "Failed to queue restart action.")
 
-    # ---------------- Accounts tab helpers ----------------
     def _infer_account_server_type(self, user_info: dict) -> str:
         if not isinstance(user_info, dict):
             return "private"
@@ -39354,31 +31881,6 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 QMessageBox.critical(self, "Error", "Failed to delete account!")
 
     def toggle_user_enabled(self, user_id):
-        """Toggle the disabled flag for an account and refresh UI."""
-        try:
-            users_config = self.config_manager.load_users()
-            if user_id not in users_config:
-                QMessageBox.warning(self, "Error", f"Account {user_id} not found.")
-                return False
-            info = users_config[user_id]
-            if not isinstance(info, dict):
-                QMessageBox.warning(self, "Error", "Cannot modify legacy account format. Please update account configuration.")
-                return False
-            info["disabled"] = not info.get("disabled", False)
-            if self.config_manager.save_users(users_config):
-                if info["disabled"] and self.worker_thread and self.worker_thread.isRunning():
-                    self._queue_worker_action("kill_user_processes", user_id)
-                self.refresh_users()
-                status = "disabled" if info["disabled"] else "enabled"
-                QMessageBox.information(self, "Account Status Changed", f"Account {user_id} has been {status}.")
-                return True
-            QMessageBox.critical(self, "Error", "Failed to save account configuration.")
-            return False
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to toggle account status: {e}")
-            return False
-
-    def toggle_user_enabled(self, user_id):
         try:
             users_config = self.config_manager.load_users()
             if user_id not in users_config:
@@ -39974,6 +32476,20 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 return
             self.stop_manager(timeout_ms=3000, preserve_state=False)
 
+        companion = getattr(self, "_one_bridge", None)
+        if companion is not None:
+            try:
+                companion.stop()
+            except Exception:
+                pass
+        companion_window = getattr(self, "_one_window", None)
+        if companion_window is not None and not getattr(companion_window, "_closing", False):
+            try:
+                companion_window._owns_jaram_backend = False
+                companion_window.close()
+            except Exception:
+                pass
+
         shutdown_ok = self._shutdown_background_services(closing=True)
         worker_stopped = not (self.worker_thread and self.worker_thread.isRunning())
         if not shutdown_ok or not worker_stopped:
@@ -39987,10 +32503,8 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
         self._stop_gui_heartbeat_watchdog()
         event.accept()
-    
-    def setup_multiscope_tab(self):
-        from multiscope_panel import MultiscopePanel
 
+    def setup_multiscope_tab(self):
         self.multiscope_table = QTableWidget()
         self.multiscope_table.setColumnCount(9)
         self.multiscope_table.setHorizontalHeaderLabels([
@@ -40155,7 +32669,7 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
                 self._set_multiscope_table_item(r, 8, events)
 
             try:
-                from multiscope_diagnostics import row_user_ids, write_report
+                from multiscope import row_user_ids, write_report
                 users = sorted(row_user_ids(rows))
                 signature = (len(rows), tuple(users))
                 if signature != getattr(self, "_last_multiscope_display_signature", None):
@@ -40426,7 +32940,10 @@ class RobloxManagerGUI(QMainWindow, FoundStatsMixin):
 
         QMessageBox.information(self, "Webhook Test", f"Sent: {ok}  •  Failed: {fail}")
 
+
+
 def main():
+    global _ONE_MACRO_LOAD_FAILED
     # Silence noisy Windows DPI-awareness warning:
     # "qt.qpa.window: SetProcessDpiAwarenessContext() failed: Access is denied."
     # This happens when DPI awareness was already set (e.g., manifest / earlier call).
@@ -40455,8 +32972,6 @@ def main():
         pass
 
     try:
-        from qt_event_filters import NoEnterInPopupsFilter
-
         app._no_enter_in_popups_filter = NoEnterInPopupsFilter(app)
         app.installEventFilter(app._no_enter_in_popups_filter)
     except Exception:
@@ -40466,36 +32981,18 @@ def main():
     if icon_path and os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
 
-    OneManagerWindow = None
-    OneStartupDialog = None
+    startup_mode = "jaram"
     if _one_macro_available():
-        try:
-            one_ui = _import_one_macro_ui()
-            OneManagerWindow = one_ui.OneManagerWindow
-            OneStartupDialog = one_ui.OneStartupDialog
-        except Exception:
-            OneManagerWindow = None
-            OneStartupDialog = None
-
-    if OneManagerWindow is not None and OneStartupDialog is not None:
         from PySide6.QtCore import QSettings
-
-        startup_settings = QSettings("Jirach1", "JARAM")
-        skip_prompt = startup_settings.value("launcher/do_not_ask_again", False, type=bool)
-        if skip_prompt:
-            startup_mode = str(startup_settings.value("launcher/mode", "jaram") or "jaram")
-        else:
-            chooser = OneStartupDialog()
-            if chooser.exec() != QDialog.DialogCode.Accepted:
-                return
-            startup_mode = chooser.selected_mode
-            if chooser.do_not_ask_again:
-                startup_settings.setValue("launcher/do_not_ask_again", True)
-                startup_settings.setValue("launcher/mode", startup_mode)
-        if startup_mode not in {"jaram", "one", "both"}:
+        startup_mode = _choose_workspace_startup(QSettings("Jirach1", "JARAM"))
+        if startup_mode is None:
+            return
+    OneManagerWindow = None
+    if startup_mode in {"one", "both"}:
+        try:
+            OneManagerWindow = _import_one_macro_ui().OneManagerWindow
+        except Exception:
             startup_mode = "jaram"
-    else:
-        startup_mode = "jaram"
 
     window = None
     if startup_mode in {"jaram", "one", "both"}:
@@ -40508,13 +33005,22 @@ def main():
             window.show()
 
     if startup_mode in {"one", "both"} and OneManagerWindow is not None:
-        one_window = OneManagerWindow(jaram_window=window)
-        one_window.show()
-        if window is not None:
+        try:
+            one_window = OneManagerWindow(jaram_window=window)
+            if one_window.controller is None:
+                raise RuntimeError("Companion backend unavailable")
+            one_window.show()
             window._one_window = one_window
             one_window._owns_jaram_backend = startup_mode == "one"
+        except Exception:
+            _ONE_MACRO_LOAD_FAILED = True
+            button = getattr(window, "one_btn", None)
+            if button is not None:
+                button.hide()
+            window.show()
 
     sys.exit(app.exec())
+
 
 if __name__ == "__main__":
     # Needed for frozen executables (Nuitka/PyInstaller) that use multiprocessing/ProcessPoolExecutor

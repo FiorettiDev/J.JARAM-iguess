@@ -10,6 +10,7 @@ Python threads stay responsive (and so native input automation is isolated).
 from __future__ import annotations
 
 import ctypes
+import math
 import multiprocessing as mp
 import queue
 import threading
@@ -96,7 +97,7 @@ def _antiafk_worker_main(cmd_conn, cb_conn, event_queue, initial_config: Optiona
 
     def _emit_touch(pid: Any) -> None:
         try:
-            event_queue.put({"type": "touch", "pid": int(pid)})
+            event_queue.put({"type": "touch", "pid": int(pid), "ts": time.time()})
         except Exception:
             pass
 
@@ -394,6 +395,8 @@ class AntiAFK:
 
         self.config: dict = dict(config or {})
         self._running: bool = False
+        self._touch_lock = threading.Lock()
+        self._last_touch_by_pid: dict[int, float] = {}
 
         self._ctx = mp.get_context("spawn")
         self._cmd_conn, cmd_child = self._ctx.Pipe(duplex=True)
@@ -551,6 +554,17 @@ class AntiAFK:
                         pass
             elif etype == "touch":
                 pid = evt.get("pid", None)
+                # Preserve successful native actions independently of the GUI
+                # callback, which may fail or run before ownership is restored.
+                try:
+                    pid = int(pid)
+                    ts = float(evt.get("ts", time.time()))
+                    if pid <= 0 or not math.isfinite(ts) or ts <= 0:
+                        continue
+                    with self._touch_lock:
+                        self._last_touch_by_pid[pid] = max(self._last_touch_by_pid.get(pid, 0.0), ts)
+                except (TypeError, ValueError, OverflowError):
+                    continue
                 cb = getattr(self, "touch_callback", None)
                 if callable(cb):
                     try:
@@ -565,6 +579,15 @@ class AntiAFK:
                         cb(seconds)
                     except Exception:
                         pass
+
+    def get_touch_snapshot(self) -> dict[int, float]:
+        """Read recent successful actions without making a worker RPC."""
+        cutoff = time.time() - 3600.0
+        with self._touch_lock:
+            self._last_touch_by_pid = {
+                pid: ts for pid, ts in self._last_touch_by_pid.items() if ts >= cutoff
+            }
+            return dict(self._last_touch_by_pid)
 
     # ---- Native-compatible API (subset + commonly used helpers) ----
 

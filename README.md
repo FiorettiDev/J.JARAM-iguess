@@ -197,6 +197,12 @@ Password changes stage the new encrypted users and settings together. If the app
 3. Use **Test Selected** before enabling unattended playback.
 4. Use **Monitor** to inspect per-user state, queued/running actions, cooldowns, and errors.
 
+The main **Default click/paste delay** applies between steps. To override it for a
+step, edit that step, turn off **Use main delay**, and set **Delay after step**
+(0–60 seconds). Turn **Use main delay** back on to follow the main setting again.
+Overrides are saved with sequences and presets. If/Else, Loop, End Block, and
+Break steps do not add a pause of their own.
+
 ### Discord Control Setup
 1. Create a Discord application/bot and copy its bot token.
 2. Open the `Discord` tab and enter the token plus at least one trusted admin user or role ID.
@@ -215,6 +221,29 @@ Treat the bot token like a password. Cookie Encryption also protects it in `sett
 - **Smart** applies PID-scoped blocks only to selected accounts managed by JARAM and supports a configurable log trigger/delay.
 - Administrator access may be requested for the elevated helper. 
 - Use the same window to inspect active blocks and the activity log.
+
+## Source Organization
+
+The application keeps a flat module layout. Each implementation has one owner:
+
+| Module | Responsibility |
+| --- | --- |
+| `launcher.py` | Splash screen and normal source/executable startup |
+| `gui.py` | Main window, feature controls and editors, Multiscope diagnostics panel, dialogs, popup key filtering, shared Qt widgets and styling, signals, timers, and manager lifecycle |
+| `main.py` | Manager worker, account scheduling, launching, process tracking, and recovery |
+| `config.py` | Settings, account persistence, encryption, backups, and shared configuration helpers |
+| `multiscope.py` | Tracking engine, child-process bridge, timing metrics, diagnostics, and snapshot helpers |
+| `logging_setup.py` | Crash logging and heartbeat watchdog |
+
+Feature interfaces, editors, dialogs, and shared presentation helpers stay together
+in `gui.py`. Runtime services do not import the GUI. New runtime code should
+import `ConfigManager` from `config` and `WorkerThread` from `main`;
+the GUI retains aliases for existing callers. Import Multiscope's core interfaces
+from `multiscope`; the former process, metrics, and diagnostics modules have been
+consolidated there. Webhook delivery, OCR processing, statistics, utilities, and
+log indexing remain separate services.
+
+Run the regression suite from `JARAM` with `python -m unittest discover -s tests`.
 
 ## Troubleshooting
 - Input automation not working (Auto Actions / Anti AFK): try running JARAM as Administrator and avoid overlays that block foreground input.

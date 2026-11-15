@@ -35,7 +35,7 @@ from ctypes import windll, wintypes
 from dataclasses import dataclass
 
 from app_version import APP_FOOTER
-from events import EVENT_FILTER_IDS, build_event_payload, event_id_for_filter, event_webhook_targets
+from events import EVENT_FILTER_IDS, build_event_payload, event_filter_cooldown, event_id_for_filter, event_webhook_targets
 from wgc_capture import capture_window_wgc, configure_wgc_captures, release_wgc_captures
 
 # -----------------------------
@@ -1217,7 +1217,8 @@ def _normalize_filter_spec(raw: Dict[str, Any], *, fallback_index: int = 0) -> D
         "enabled": bool(base.get("enabled", default_spec.get("enabled", True))),
         "solo_ocr": solo_ocr,
         "target_text": str(base.get("target_text", default_spec.get("target_text", name)) or "").strip(),
-        "cooldown_seconds": float(base.get("cooldown_seconds", default_spec.get("cooldown_seconds", 600)) or 0.0),
+        "cooldown_seconds": (event_filter_cooldown(base) if behavior == "event" else
+                             float(base.get("cooldown_seconds", default_spec.get("cooldown_seconds", 600)) or 0.0)),
         "use_shared_area": bool(use_shared_area),
         "shared_area_id": shared_area_id,
         "roi": roi_dict,
@@ -1850,6 +1851,7 @@ class OCRWorker(QThread):
     log_signal = Signal(str)
     status_signal = Signal(str)
     merchant_signal = Signal(str, str)  # (user_id, merchant)
+    event_signal = Signal(str, str, float)  # (user_id, event_id, detection timestamp)
     verification_cap_signal = Signal(str)  # user_id to mark CAP
     filter_alert_signal = Signal(str)  # filter name
     filter_match_signal = Signal(int, str, str)  # pid, filter_id, filter_name
@@ -2667,6 +2669,10 @@ class OCRWorker(QThread):
         if behavior == "event":
             self._log(f"[DETECT] {filter_name} detected in PID {pid}.")
             self._emit_filter_match_signal(pid, filter_id, filter_name)
+            event_id = event_id_for_filter(spec)
+            uid = str(ctx.get("user_id") or "").strip()
+            if uid and event_id:
+                self.event_signal.emit(uid, event_id, time.time())
             self._send_event_webhooks(spec, pid, ctx, raw_img)
             self._emit_filter_alert(spec, filter_name)
             return True

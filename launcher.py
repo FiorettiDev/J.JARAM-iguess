@@ -116,7 +116,7 @@ def _create_loading_screen(icon_path: Optional[str]) -> QSplashScreen:
 
 def _maybe_prompt_cookie_unlock(app: QApplication, parent=None) -> None:
     try:
-        from gui import ConfigManager
+        from config import ConfigManager
     except Exception:
         return
 
@@ -232,13 +232,6 @@ def main():
     except Exception:
         pass
 
-    try:
-        from qt_event_filters import NoEnterInPopupsFilter
-
-        app._no_enter_in_popups_filter = NoEnterInPopupsFilter(app)
-        app.installEventFilter(app._no_enter_in_popups_filter)
-    except Exception:
-        pass
 
     icon_path = _find_icon_path()
     if icon_path and os.path.exists(icon_path):
@@ -251,7 +244,13 @@ def main():
     def build_window():
         # Delay heavy imports until after the splash appears
         try:
-            from gui import RobloxManagerGUI
+            from gui import NoEnterInPopupsFilter, RobloxManagerGUI
+
+            try:
+                app._no_enter_in_popups_filter = NoEnterInPopupsFilter(app)
+                app.installEventFilter(app._no_enter_in_popups_filter)
+            except Exception:
+                pass
 
             splash.showMessage("Loading interface...", Qt.AlignBottom | Qt.AlignHCenter, QColor(TEXT_SECONDARY))
             window = RobloxManagerGUI()

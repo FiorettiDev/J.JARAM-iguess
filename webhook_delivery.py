@@ -11,7 +11,6 @@ import time
 from urllib.parse import urlsplit
 
 import requests
-from multiscope_metrics import RollingTimings
 
 
 class WebhookError(RuntimeError):
@@ -198,6 +197,9 @@ class WebhookDeliveryPool:
         self._counts = dict(accepted=0, delivered=0, retried=0, failed=0,
                             unconfirmed=0, rejected=0, cancelled=0, expired=0,
                             http_attempts=0, rate_limited=0, server_errors=0)
+        # Import after module initialization to keep delivery independently importable.
+        from multiscope import RollingTimings
+
         self._timings = RollingTimings()
         self._pending_created = {}
         self._last_http_status = None

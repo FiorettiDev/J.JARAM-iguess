@@ -556,6 +556,9 @@ class FoundStatsMixin:
                 # Constant “rainy splash” brush color
                 self._splash = QColor(190, 220, 255, 70)
 
+                # Build the seamless light curtain once; frames only drift and blend it.
+                self._aurora_curtain = self._make_aurora_curtain()
+
                 # Reuse the same pointed leaf outline for both forest effects.
                 self._forest_leaf = QPainterPath()
                 self._forest_leaf.moveTo(-1.0, 0.0)
@@ -586,6 +589,34 @@ class FoundStatsMixin:
                 fog_painter = QPainter(self._forest_firefly)
                 fog_painter.fillRect(self._forest_firefly.rect(), halo)
                 fog_painter.end()
+
+            @staticmethod
+            def _make_aurora_curtain() -> QImage:
+                width, height = 320, 80
+                pixels = bytearray(width * height * 4)
+                for x in range(width):
+                    phase = math.tau * x / width
+                    hem = 0.70 + 0.11 * math.sin(phase) + 0.055 * math.sin(phase * 3.0 + 0.8)
+                    folds = (0.5 + 0.5 * math.sin(phase * 13.0 + 1.8 * math.sin(phase * 3.0))) ** 3
+                    fine = 0.5 + 0.5 * math.sin(phase * 37.0 + math.sin(phase * 5.0))
+                    density = 0.32 + 0.48 * folds + 0.20 * fine
+                    reach = 0.14 + 0.13 * (0.5 + 0.5 * math.sin(phase * 2.0 + 1.0))
+                    tone = 0.5 + 0.5 * math.sin(phase + 0.6)
+                    for y in range(height):
+                        fy = y / (height - 1)
+                        rise = max(0.0, hem - fy)
+                        curtain = math.exp(-rise / reach) if fy <= hem else math.exp(-((fy - hem) / 0.035) ** 2)
+                        rim = math.exp(-((fy - hem) / 0.025) ** 2)
+                        fade = math.sin(math.pi * fy) ** 0.7
+                        alpha = min(180, int((126.0 * curtain * density + 48.0 * rim) * fade))
+                        # Violet tips fade into cyan and a brighter mint lower edge.
+                        tip = min(1.0, rise / 0.32)
+                        red = int(64 + 80 * tip + 22 * tone)
+                        green = int(246 - 102 * tip - 24 * tone)
+                        blue = min(255, int(185 + 66 * tip + 10 * tone))
+                        offset = (y * width + x) * 4
+                        pixels[offset:offset + 4] = bytes((red, green, blue, alpha))
+                return QImage(pixels, width, height, width * 4, QImage.Format.Format_RGBA8888).copy()
 
             @staticmethod
             def _make_forest_fog(red: int, green: int, blue: int) -> QImage:
@@ -797,11 +828,11 @@ class FoundStatsMixin:
                     shimmer = 0.85
                     glow_alpha = 120
                 elif is_aurora:
-                    speed *= 0.72
-                    amp *= 0.95
-                    hue_amp = 0.14
-                    shimmer = 1.00
-                    glow_alpha = 125
+                    speed *= 0.32
+                    amp = 0.85
+                    hue_amp = 0.05
+                    shimmer = 0.42
+                    glow_alpha = 55
                 elif is_eggland:
                     speed *= 0.86
                     amp *= 1.05
@@ -1160,24 +1191,39 @@ class FoundStatsMixin:
                                 painter.drawPoint(QPointF(x0 + 1.0, y0 + 1.0))
 
                     if is_aurora:
-                        segs = 20
-                        prev = None
-                        for s in range(segs):
-                            fx = rx0 + rw0 * (float(s) / float(segs - 1))
-                            fy = ry0 + (rh0 * 0.50) + math.sin(t * 0.80 + s * 0.70 + phase0) * (rh0 * 0.22)
-                            band = (float(s) / float(max(1, segs - 1))) - 0.5
-                            h = hue0 + (band * 0.06) + (0.03 * math.sin(t * 0.65 + s * 0.55 + phase0))
-                            if h < 0.0:
-                                h += 1.0
-                            elif h > 1.0:
-                                h -= 1.0
-                            c = QColor.fromHsvF(h, 0.88, 1.0)
-                            c.setAlpha(60)
-                            painter.setPen(c)
-                            if prev is not None:
-                                painter.drawLine(prev, QPointF(fx, fy))
-                                painter.drawLine(QPointF(prev.x(), prev.y() + 1.0), QPointF(fx, fy + 1.0))
-                            prev = QPointF(fx, fy)
+                        sky = QLinearGradient(rx0, ry0, rx0, rbottom)
+                        sky.setColorAt(0.0, QColor(7, 13, 34, 205))
+                        sky.setColorAt(0.55, QColor(10, 23, 40, 175))
+                        sky.setColorAt(1.0, QColor(10, 30, 38, 140))
+                        painter.fillRect(cell_rect, sky)
+
+                        # Stationary stars twinkle independently of the flowing light.
+                        for k in range(max(5, min(16, int(rw0 / 32.0)))):
+                            x0 = rx0 + rw0 * _r01(P_STX, k, 71)
+                            y0 = ry0 + rh0 * (0.08 + 0.48 * _r01(P_STY, k, 71))
+                            twinkle = 0.5 + 0.5 * math.sin(t * (0.55 + 0.35 * _r01(P_STSPX, k)) + k * 2.4)
+                            painter.setPen(QColor(197, 225, 245, int(45 + 110 * twinkle)))
+                            painter.drawPoint(QPointF(x0, y0))
+                            if k % 5 == 0:
+                                painter.setPen(QColor(197, 225, 245, int(25 + 40 * twinkle)))
+                                painter.drawLine(QPointF(x0 - 1.4, y0), QPointF(x0 + 1.4, y0))
+
+                        painter.save()
+                        try:
+                            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                            for layer in range(2):
+                                tile_w = max(180.0, rw0 * (0.88 + 0.28 * layer))
+                                drift = (t * (7.0 if layer == 0 else -4.0) + tile_w * layer * 0.43) % tile_w
+                                curtain_y = ry0 - rh0 * (0.18 if layer == 0 else 0.03)
+                                curtain_y += math.sin(t * 0.32 + layer * 2.1 + phase0) * rh0 * 0.045
+                                painter.setOpacity(0.48 if layer == 0 else 0.82)
+                                for tile in range(int(math.ceil(rw0 / tile_w)) + 1):
+                                    painter.drawImage(
+                                        QRectF(rx0 + tile * tile_w - drift, curtain_y, tile_w, rh0 * 1.10),
+                                        self._aurora_curtain,
+                                    )
+                        finally:
+                            painter.restore()
 
                     if is_cyber:
                         scan = int((t * 80.0 + float(seed % 1000)) % max(1.0, rh0))
@@ -1475,6 +1521,9 @@ class FoundStatsMixin:
                 if is_cyber:
                     global_dx *= 0.35
                     global_dy *= 0.15
+                if is_aurora:
+                    global_dx *= 0.20
+                    global_dy *= 0.30
                 if is_null:
                     global_dx *= 0.20
                     global_dy *= 0.25
@@ -1517,8 +1566,6 @@ class FoundStatsMixin:
                     sweep_speed = 2.2
                 elif is_starfall:
                     sweep_speed = 2.0
-                elif is_aurora:
-                    sweep_speed = 1.0
                 elif is_singularity:
                     sweep_speed = 1.8
                 elif is_radiant_forest:
@@ -1537,7 +1584,7 @@ class FoundStatsMixin:
                 if is_cyber:
                     shadow = QColor(0, 20, 20, 170)
 
-                wave_motion = is_windy or is_dream or is_aurora
+                wave_motion = is_windy or is_dream
                 
                 pt = self._pt
                 p0 = self._p0
@@ -1646,9 +1693,9 @@ class FoundStatsMixin:
                         dy += math.sin(t * 0.90 + ph) * (amp * 0.55)
                         dx += math.sin(t * 0.55 + ph) * (amp * 0.25)
                     elif is_aurora:
-                        # Keep the wavy motion for AURORA (ribbon-like).
-                        dy += math.sin(t * 1.10 + i * 0.22 + phase0) * 1.4
-                        dx += math.sin(t * 0.60 + i * 0.18 + phase0) * 0.7
+                        # A small, coordinated float keeps the name easy to read.
+                        dy += math.sin(t * 0.62 + i * 0.28 + phase0) * amp
+                        dx += math.sin(t * 0.38 + i * 0.16 + phase0) * 0.18
                     elif is_cyber:
                         # Digital stepping (no wave).
                         step = (int(t * 12.0 + i * 0.60 + (seed % 97)) % 3) - 1
@@ -1727,9 +1774,7 @@ class FoundStatsMixin:
 
                     hue_bias = (_r01(P_HB, i) - 0.5) * 0.04  # ±0.02
                     hue_grad = 0.0
-                    if is_aurora:
-                        hue_grad = pos * 0.14
-                    elif is_dream:
+                    if is_dream:
                         hue_grad = pos * 0.06
                     elif is_windy:
                         hue_grad = pos * 0.06
@@ -1784,6 +1829,11 @@ class FoundStatsMixin:
                         hue = (0.13 + 0.04 * halo + 0.004 * i) % 1.0
                         sat = _clamp01(sat * 0.85)
                         val = _clamp01(val * 1.10)
+                    if is_aurora:
+                        light = 0.5 + 0.5 * math.sin(t * 0.48 - i * 0.30 + phase0)
+                        hue = 0.49 + 0.13 * math.sin(t * 0.24 + i * 0.24 + phase0)
+                        sat = 0.24 + 0.16 * light
+                        val = 0.94 + 0.06 * light
                     if is_pumpkin:
                         mix = 0.5 + 0.5 * math.sin(t * 1.4 + phase0)
                         hue = hue0 + (0.05 * (mix - 0.5)) + (pos * 0.03)
@@ -1829,11 +1879,9 @@ class FoundStatsMixin:
 
                     # Highlight/sweep (stars, aurora ribbon, cyber scanline, sun flare).
                     hi = 0.0
-                    if is_starfall or is_aurora or is_heaven or is_cyber or is_blazing or is_incinerator or is_eggland or is_singularity or is_radiant_forest:
+                    if is_starfall or is_heaven or is_cyber or is_blazing or is_incinerator or is_eggland or is_singularity or is_radiant_forest:
                         radius = 3.0
-                        if is_aurora:
-                            radius = 4.6
-                        elif is_starfall:
+                        if is_starfall:
                             radius = 3.8
                         elif is_cyber:
                             radius = 2.2
@@ -1846,6 +1894,8 @@ class FoundStatsMixin:
                         dist = abs(float(i) - float(sweep_pos))
                         hi = max(0.0, 1.0 - dist / radius)
                         hi *= hi
+                    if is_aurora:
+                        hi = 0.65 * (0.5 + 0.5 * math.sin(t * 0.55 - i * 0.38 + phase0)) ** 3
                     if is_incinerator:
                         furnace_pulse = 0.5 + 0.5 * math.sin(t * 4.60 + phase0 + i * 0.08)
                         hi = max(hi, 0.42 * furnace_pulse * furnace_pulse)

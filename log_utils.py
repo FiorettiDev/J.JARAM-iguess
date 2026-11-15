@@ -28,7 +28,15 @@ _SESSION_IN_NAME = re.compile(r"_(\d{8}T\d{6}Z)_", re.IGNORECASE)
 R_DISC_REASON = re.compile(r"\[FLog::Network\]\s+Disconnect reason received:\s*(\d+)", re.I)
 R_DISC_NOTIFY = re.compile(r"\[FLog::Network\]\s+Disconnection Notification\.\s*Reason:\s*(\d+)", re.I)
 R_DISC_SENDING = re.compile(r"\[FLog::Network\]\s+Sending disconnect with reason:\s*(\d+)", re.I)
+R_DISC_CLIENT = re.compile(
+    r"\[FLog::Network\]\s+Client has been disconnected with reason:[ \t]*([^\r\n]+)", re.I
+)
 R_CONN_LOST = re.compile(r"\[FLog::Network\]\s+Connection lost", re.I)
+# These are terminal NetworkClient failures; a transport fallback by itself
+# may still connect successfully and must not recycle the account.
+R_CONN_FAILED = re.compile(
+    r"\[DFLog::NetworkClient\]\s+Failed to connect to server\b[^\r\n]+", re.I
+)
 
 _DEFAULT_DISCOVERY_SECONDS = 30 * 60
 _POLL_INTERVAL_SECONDS = 1.0
